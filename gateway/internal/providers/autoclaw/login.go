@@ -347,8 +347,9 @@ func setWebHeaders(req *http.Request, accessToken string) {
 	req.Header.Set("X-Agent-OS", "web")
 	req.Header.Set("Origin", "https://autoglm.zhipuai.cn")
 	req.Header.Set("Referer", "https://autoglm.zhipuai.cn/")
-	if accessToken != "" {
-		req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Del("Authorization")
+	if authorization := authorizationValue(accessToken); authorization != "" {
+		req.Header.Set("Authorization", authorization)
 	}
 	setSign(req)
 }

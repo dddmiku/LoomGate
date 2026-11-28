@@ -64,6 +64,7 @@ func TestWeeklyIdentityUsesCanonicalRefreshIntentAndPreservesModel(t *testing.T)
 	var p *Provider
 	var id string
 	calls := []string{}
+	refreshedToken := weeklyToken()
 	p, id = weeklyProvider(t, false, func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path == weeklyLedgerPath {
 			return creditResponse(r, 200, `{"code":0,"data":{"entries":[]}}`)
@@ -80,13 +81,13 @@ func TestWeeklyIdentityUsesCanonicalRefreshIntentAndPreservesModel(t *testing.T)
 			if !state.RefreshPending || state.RefreshToken != "fixture-rotation-token" || r.Header.Get("X-Channel") != "official" {
 				t.Error("missing durable intent or identity channel")
 			}
-			body, _ := json.Marshal(map[string]any{"code": 0, "data": map[string]string{"access_token": weeklyToken(), "refresh_token": "fixture-next-token"}})
+			body, _ := json.Marshal(map[string]any{"code": 0, "data": map[string]string{"access_token": "Bearer " + refreshedToken, "refresh_token": "fixture-next-token"}})
 			return creditResponse(r, 200, string(body))
 		}
 		if r.URL.Path != loginInitializePath || state.RefreshPending || state.RefreshToken != "fixture-next-token" || state.Identity == nil || state.AccessToken != "fixture-model-access" {
 			t.Error("state not persisted before activation")
 		}
-		if r.Header.Get("X-Authorization") != "" || r.Header.Get("X-Channel") != "official" || r.Header.Get("Authorization") != "Bearer "+state.Identity.AccessToken {
+		if r.Header.Get("X-Authorization") != "" || r.Header.Get("X-Channel") != "official" || r.Header.Get("Authorization") != "Bearer "+refreshedToken {
 			t.Error("wrong activity credential")
 		}
 		var b map[string]string

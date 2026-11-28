@@ -695,6 +695,23 @@ func neutraliseIdentity(content string) string {
 	return content
 }
 
+// authorizationValue accepts both raw JWTs and the Bearer-prefixed credentials
+// returned by the official login/refresh endpoints. Stored legacy profiles can
+// contain either form; adding another prefix breaks identity API authentication.
+func authorizationValue(token string) string {
+	token = strings.TrimSpace(token)
+	for {
+		if token == "" || strings.EqualFold(token, "Bearer") {
+			return ""
+		}
+		if len(token) > 6 && strings.EqualFold(token[:6], "Bearer") && (token[6] == ' ' || token[6] == '\t') {
+			token = strings.TrimSpace(token[6:])
+			continue
+		}
+		return "Bearer " + token
+	}
+}
+
 func setHeaders(req *http.Request, accessToken, model string) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Language", "*")
@@ -708,9 +725,11 @@ func setHeaders(req *http.Request, accessToken, model string) {
 	// Only attach the bearer pair when there is a token. The login and
 	// refresh endpoints are unauthenticated, and sending "Bearer " with an
 	// empty token is a malformed credential rather than an absent one.
-	if accessToken != "" {
-		req.Header.Set("X-Authorization", "Bearer "+accessToken)
-		req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Del("Authorization")
+	req.Header.Del("X-Authorization")
+	if authorization := authorizationValue(accessToken); authorization != "" {
+		req.Header.Set("X-Authorization", authorization)
+		req.Header.Set("Authorization", authorization)
 	}
 	req.Header.Set("x-channel", "cakegrowth")
 	req.Header.Set("x-client-type", "pc")
