@@ -61,8 +61,11 @@ def run(installer,root,out):
    page.goto('http://127.0.0.1:17864/admin/');page.locator('#username').fill(fields['username'].strip());page.locator('#password').fill(fields['password'].strip());page.locator('#login-submit').click();page.locator('[data-workspace-overview]').wait_for()
    def api(path):return page.request.get('http://127.0.0.1:17864/admin/api/'+path).json()
    work=api('workbench');account_view=api('workbench/accounts');legacy=api('state');requests=api('requests?limit=1&offset=0')
-   assert isinstance(work['schedules'],list) and len(work['schedules'])==16 and account_view['accounts']==[] and legacy['accounts']==[]
-   assert len({plan['id'] for plan in work['schedules']})==16
+   assert isinstance(work['schedules'],list) and len(work['schedules'])==17 and account_view['accounts']==[] and legacy['accounts']==[]
+   assert len({plan['id'] for plan in work['schedules']})==17
+   weekly=next(plan for plan in work['schedules'] if plan['id']=='autoclaw-weekly-credits')
+   assert weekly['provider_id']=='autoclaw' and weekly['task_key']=='weekly-credits' and weekly['enabled'] is False
+   assert weekly['hours']==[0] and weekly['minute']==5 and weekly['weekdays']==[1] and weekly['timezone']=='Asia/Shanghai'
    # This fixture explicitly disabled every old module. Import must preserve
    # those choices; only the new Trae read-only balance has no old switch.
    assert {plan['id'] for plan in work['schedules'] if plan['enabled']}=={'legacy-trae-balance'}
