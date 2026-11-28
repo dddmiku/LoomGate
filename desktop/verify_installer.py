@@ -76,7 +76,7 @@ def run(installer,root,out):
    assert isinstance(work['runs'],list) and work['runs']==[]
    assert isinstance(requests['total'],int) and requests['total']==0
    for plan in work['schedules']:
-    assert isinstance(plan,dict) and plan['provider_id'] in ('workbuddy','trae')
+    assert isinstance(plan,dict) and plan['provider_id'] in ('workbuddy','trae','autoclaw')
     assert isinstance(plan['id'],str) and plan['id'] and isinstance(plan['task_key'],str) and plan['task_key']
     assert plan['account_ids']==[] and isinstance(plan['enabled'],bool)
     assert isinstance(plan['hours'],list) and plan['hours'] and all(isinstance(hour,int) and 0<=hour<24 for hour in plan['hours'])
