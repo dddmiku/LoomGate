@@ -883,8 +883,12 @@ func TestLoginIdentityProfileSurvivesPrivateFlowReopenAndIsClearedAtCommit(t *te
 		t.Fatal("saved model account missing")
 	}
 	defer wipe(profile)
-	if bytes.Contains(profile, []byte(rewardIdentityAccess)) || bytes.Contains(profile, []byte("identity_profile")) {
-		t.Fatal("sign-in initialization credential entered the durable model account")
+	var saved stored
+	if json.Unmarshal(profile, &saved) != nil || saved.Identity == nil || saved.Identity.AccessToken != rewardIdentityAccess || saved.AccessToken != rewardAccess {
+		t.Fatal("weekly identity was not retained separately in the encrypted account")
+	}
+	if bytes.Contains(profile, []byte("identity_profile")) || bytes.Contains(profile, []byte("fixture-agent-refresh")) {
+		t.Fatal("flow-only fields or consumed refresh token leaked into durable account")
 	}
 }
 

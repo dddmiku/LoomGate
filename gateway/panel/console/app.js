@@ -732,7 +732,7 @@
   }
   function scheduleText(s){
     if(!s)return '';
-    return (s.hours||[]).map(h=>String(h).padStart(2,'0')+':'+String(s.minute||0).padStart(2,'0')).join('、');
+    return (s.weekdays?.length?'每周'+s.weekdays.map(d=>'日一二三四五六'[d]).join('、')+' ':'')+(s.hours||[]).map(h=>String(h).padStart(2,'0')+':'+String(s.minute||0).padStart(2,'0')).join('、');
   }
   // catalogState: 'pending'（表格已画出、账号状态还在读）| 'ready' | 'failed'。
   // 三种「没有目录行」的原因必须分开写：把「还在读」或「读取失败」显示成
@@ -788,7 +788,7 @@
         const disabled=!plan.enabled;
         rows.push(`<tr data-plan-row="${esc(plan.id)}" data-task="${esc(plan.task_key)}" class="${disabled?'plan-paused':''}">
           <td class="log-expander" data-label=""><button type="button" data-action="task-log" data-plan-index="${idx}" aria-expanded="false" aria-label="展开最近执行日志">▸</button></td>
-          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.once_per_day?'每日':'按计划'}</span>${pending?' · 上次结果未确认':''}${groups.some(g=>g.manual_only)?' · 含需人工任务':''}</p></td>
+          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span>${pending?' · 上次结果未确认':''}${groups.some(g=>g.manual_only)?' · 含需人工任务':''}</p></td>
           <td data-label="账号状态"><span class="small">${esc(summary)}</span></td>
           <td data-label="定时" data-plan-timing><strong>${esc(scheduleText(plan))}</strong><p class="small muted">${esc(plan.timezone||'')}</p></td>
           <td data-label="状态"><button type="button" class="switch ${plan.enabled?'on':''}" role="switch" aria-checked="${plan.enabled?'true':'false'}" aria-label="${esc(name)}定时${plan.enabled?'已启用':'已暂停'}" data-action="toggle-schedule" data-index="${state.schedules.indexOf(plan)}" data-lock><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-text">${plan.enabled?'已启用':'已暂停'}</span></button></td>
@@ -955,7 +955,7 @@
 
   // legacy_enabled 是「旧配置原本是否启用」的审计事实。编辑/停启用计划时
   // 必须原样带回，否则一次改时间就会把迁移来源抹掉（rename/badge 也随之消失）。
-  function cleanSchedule(s) {return {id:s.id,provider_id:s.provider_id,task_key:s.task_key,...(Array.isArray(s.task_sequence)&&s.task_sequence.length?{task_sequence:s.task_sequence}:{}),account_ids:s.account_ids || [],hours:s.hours,minute:s.minute,timezone:s.timezone,enabled:s.enabled,once_per_day:s.once_per_day,legacy_enabled:s.legacy_enabled};}
+  function cleanSchedule(s) {return {id:s.id,provider_id:s.provider_id,task_key:s.task_key,...(Array.isArray(s.task_sequence)&&s.task_sequence.length?{task_sequence:s.task_sequence}:{}),account_ids:s.account_ids || [],...(s.weekdays?.length?{weekdays:s.weekdays}:{}),hours:s.hours,minute:s.minute,timezone:s.timezone,enabled:s.enabled,once_per_day:s.once_per_day,legacy_enabled:s.legacy_enabled};}
   async function verifySchedule(schedule){
     const data=await api('workbench',{signal:null});
     const saved=(data.schedules||[]).find(item=>item.id===schedule.id);
@@ -970,7 +970,7 @@
     const timing=row.querySelector('[data-plan-timing]');
     if(timing){$('strong',timing).textContent=scheduleText(schedule);$('p',timing).textContent=schedule.timezone||'';}
     const frequency=row.querySelector('[data-plan-frequency]');
-    if(frequency)frequency.textContent=schedule.once_per_day?'每日':'按计划';
+    if(frequency)frequency.textContent=schedule.weekdays?.length?'每周':schedule.once_per_day?'每日':'按计划';
     const toggle=row.querySelector('[data-action="toggle-schedule"]');
     if(toggle){
       toggle.classList.toggle('on',!!schedule.enabled);

@@ -109,7 +109,7 @@ func readState(path string) (persisted, error) {
 		return s, errors.New("task_work_limit")
 	}
 	for id, schedule := range s.Schedules {
-		if id != schedule.ID || !validAccountScope(schedule.AccountIDs) {
+		if id != schedule.ID || !validAccountScope(schedule.AccountIDs) || !validWeekdays(schedule.Weekdays) {
 			return s, errors.New("task_schedule_scope_invalid")
 		}
 		if !validRunTaskKey(schedule.TaskKey, schedule.TaskSequence) || !validateTaskSequence(schedule.TaskSequence) {

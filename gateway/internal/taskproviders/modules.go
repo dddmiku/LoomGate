@@ -127,7 +127,7 @@ func DefaultModules(a *Accounts) ([]Module, error) {
 // the task files that own them. The server can adapt exact legacy counterparts
 // before the first import; later imports preserve all existing saved plans.
 func BuiltinSchedules() []taskengine.Schedule {
-	out := []taskengine.Schedule{}
+	out := []taskengine.Schedule{AutoClawWeeklySchedule()}
 	for _, catalog := range [][]moduleCatalogEntry{workbuddyCatalog, traeCatalog} {
 		for _, entry := range catalog {
 			if entry.plan == nil {

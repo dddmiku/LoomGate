@@ -84,8 +84,8 @@ type loginState struct {
 	// the vault on commit and never enter a public response.
 	Profile json.RawMessage `json:"profile,omitempty"`
 	// IdentityProfile retains only the original sign-in access credential,
-	// device and expiry for initialization. It is private encrypted flow state,
-	// never part of the model-account profile or a public authentication view.
+	// device and expiry for initialization. This flow-only object is cleared at
+	// commit; the account separately retains an encrypted activity identity.
 	IdentityProfile json.RawMessage `json:"identity_profile,omitempty"`
 	// InviteCode is what the operator typed when starting the login. Empty
 	// means "use the provider default"; it is carried in the encrypted secret
@@ -445,6 +445,7 @@ func (d *LoginDriver) login(ctx context.Context, phone, code, device string) ([]
 		at, rt = swappedAt, swappedRt
 	}
 	profile := stored{
+		Identity:     &activityIdentity{AccessToken: out.Data.AccessToken, ExpiresAt: tokenExpiry(out.Data.AccessToken)},
 		AccessToken:  at,
 		RefreshToken: rt,
 		DeviceID:     device,

@@ -259,6 +259,7 @@ type Schedule struct {
 	ProviderID    string   `json:"provider_id"`
 	Enabled       bool     `json:"enabled"`
 	Hours         []int    `json:"hours"`
+	Weekdays      []int    `json:"weekdays,omitempty"` // empty=daily, Sunday=0
 	Minute        int      `json:"minute"`
 	Timezone      string   `json:"timezone"`
 	AccountIDs    []string `json:"account_ids"`
@@ -357,7 +358,7 @@ type Request struct {
 // NextFire uses calendar arithmetic in the configured zone, including DST.
 // A repeated local hour is dispatched once; nonexistent local hours are skipped.
 func NextFire(s Schedule, after time.Time) time.Time {
-	if !s.Enabled || len(s.Hours) == 0 {
+	if !s.Enabled || len(s.Hours) == 0 || !validWeekdays(s.Weekdays) {
 		return time.Time{}
 	}
 	loc, err := time.LoadLocation(s.Timezone)
@@ -366,8 +367,20 @@ func NextFire(s Schedule, after time.Time) time.Time {
 	}
 	now := after.In(loc)
 	var earliest time.Time
-	for day := 0; day < 3; day++ {
+	for day := 0; day < 15; day++ {
 		d := now.AddDate(0, 0, day)
+		if len(s.Weekdays) > 0 {
+			allowed := false
+			for _, weekday := range s.Weekdays {
+				if weekday == int(d.Weekday()) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				continue
+			}
+		}
 		for _, hour := range s.Hours {
 			candidate := time.Date(d.Year(), d.Month(), d.Day(), hour, s.Minute, 0, 0, loc)
 			if candidate.Hour() != hour || candidate.Minute() != s.Minute || candidate.Day() != d.Day() || !candidate.After(after) {
@@ -382,4 +395,18 @@ func NextFire(s Schedule, after time.Time) time.Time {
 		}
 	}
 	return earliest
+}
+
+func validWeekdays(days []int) bool {
+	if len(days) > 7 {
+		return false
+	}
+	seen := [7]bool{}
+	for _, day := range days {
+		if day < 0 || day > 6 || seen[day] {
+			return false
+		}
+		seen[day] = true
+	}
+	return true
 }

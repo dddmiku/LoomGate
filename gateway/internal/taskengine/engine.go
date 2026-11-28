@@ -1035,9 +1035,10 @@ func (e *Engine) ImportDefaultSchedulesOnce(generation string, schedules []Sched
 	now := time.Now()
 	for i, s := range schedules {
 		s.Hours = append([]int{}, s.Hours...)
+		s.Weekdays = append([]int{}, s.Weekdays...)
 		s.AccountIDs = append([]string{}, s.AccountIDs...)
 		s.TaskSequence = append([]string{}, s.TaskSequence...)
-		if !IDPattern.MatchString(s.ID) || !IDPattern.MatchString(s.ProviderID) || s.Minute < 0 || s.Minute > 59 || len(s.Hours) == 0 || len(s.Hours) > 24 || !validAccountScope(s.AccountIDs) || seen[s.ID] || !validateTaskSequence(s.TaskSequence) || !validRunTaskKey(s.TaskKey, s.TaskSequence) {
+		if !IDPattern.MatchString(s.ID) || !IDPattern.MatchString(s.ProviderID) || s.Minute < 0 || s.Minute > 59 || len(s.Hours) == 0 || len(s.Hours) > 24 || !validAccountScope(s.AccountIDs) || !validWeekdays(s.Weekdays) || seen[s.ID] || !validateTaskSequence(s.TaskSequence) || !validRunTaskKey(s.TaskKey, s.TaskSequence) {
 			return 0, ErrInvalid
 		}
 		seen[s.ID] = true
@@ -1115,9 +1116,10 @@ func (e *Engine) ImportLegacySchedulesOnce(schedules []Schedule) (bool, error) {
 	now := time.Now()
 	for i, s := range schedules {
 		s.Hours = append([]int{}, s.Hours...)
+		s.Weekdays = append([]int{}, s.Weekdays...)
 		s.AccountIDs = append([]string{}, s.AccountIDs...)
 		s.TaskSequence = append([]string{}, s.TaskSequence...)
-		if !IDPattern.MatchString(s.ID) || !IDPattern.MatchString(s.ProviderID) || s.Minute < 0 || s.Minute > 59 || len(s.Hours) == 0 || len(s.Hours) > 24 || !validAccountScope(s.AccountIDs) || seen[s.ID] || !validateTaskSequence(s.TaskSequence) || !validRunTaskKey(s.TaskKey, s.TaskSequence) {
+		if !IDPattern.MatchString(s.ID) || !IDPattern.MatchString(s.ProviderID) || s.Minute < 0 || s.Minute > 59 || len(s.Hours) == 0 || len(s.Hours) > 24 || !validAccountScope(s.AccountIDs) || !validWeekdays(s.Weekdays) || seen[s.ID] || !validateTaskSequence(s.TaskSequence) || !validRunTaskKey(s.TaskKey, s.TaskSequence) {
 			return false, ErrInvalid
 		}
 		seen[s.ID] = true
@@ -1204,9 +1206,10 @@ func legacyScheduleImportDecision(state persisted) (apply bool, blocked string) 
 
 func (e *Engine) SaveSchedule(s Schedule) (Schedule, error) {
 	s.Hours = append([]int{}, s.Hours...)
+	s.Weekdays = append([]int{}, s.Weekdays...)
 	s.AccountIDs = append([]string{}, s.AccountIDs...)
 	s.TaskSequence = append([]string{}, s.TaskSequence...)
-	if !IDPattern.MatchString(s.ID) || !IDPattern.MatchString(s.ProviderID) || s.Minute < 0 || s.Minute > 59 || len(s.Hours) == 0 || len(s.Hours) > 24 || !validAccountScope(s.AccountIDs) || !validateTaskSequence(s.TaskSequence) || !validRunTaskKey(s.TaskKey, s.TaskSequence) {
+	if !IDPattern.MatchString(s.ID) || !IDPattern.MatchString(s.ProviderID) || s.Minute < 0 || s.Minute > 59 || len(s.Hours) == 0 || len(s.Hours) > 24 || !validAccountScope(s.AccountIDs) || !validWeekdays(s.Weekdays) || !validateTaskSequence(s.TaskSequence) || !validRunTaskKey(s.TaskKey, s.TaskSequence) {
 		return s, ErrInvalid
 	}
 	if _, err := time.LoadLocation(s.Timezone); err != nil {

@@ -130,6 +130,11 @@ func openWorkbenchFor(stateDir string, p *pool.Pool, up *upstream.Client, goos s
 		return nil, nil, err
 	}
 	autoclawProvider := &autoclaw.Provider{Vault: vault}
+	if err = e.Register("autoclaw", &taskproviders.AutoClawWeekly{Vault: vault, Client: autoclawProvider}); err != nil {
+		vault.Close()
+		e.Close()
+		return nil, nil, err
+	}
 	doubaoProvider := &doubao.Provider{Vault: vault}
 	workbench := &workbenchRuntime{
 		engine:    e,
@@ -253,7 +258,7 @@ func openWorkbenchWithScheduleDefaults(stateDir string, p *pool.Pool, up *upstre
 	if err != nil {
 		return nil, nil, err
 	}
-	count, importErr := workbench.engine.ImportDefaultSchedulesOnce("loomgate-builtin-v2", plans)
+	count, importErr := workbench.engine.ImportDefaultSchedulesOnce("loomgate-builtin-v3", plans)
 	if importErr != nil {
 		log.Printf("[task-engine] 内置计划补齐失败（下次启动会重试）：%v", importErr)
 	} else if count > 0 {

@@ -104,14 +104,15 @@ func isPublished(name string) bool {
 
 // stored is the encrypted profile for one AutoClaw account.
 type stored struct {
-	AccessToken      string `json:"accessToken"`
-	RefreshToken     string `json:"refreshToken"`
-	DeviceID         string `json:"deviceId,omitempty"`
-	Phone            string `json:"phone,omitempty"`
-	ExpiresAt        int64  `json:"expiresAt,omitempty"`
-	RefreshPending   bool   `json:"refresh_pending,omitempty"`
-	RefreshAttempt   string `json:"refresh_attempt,omitempty"`
-	RefreshStartedAt int64  `json:"refresh_started_at,omitempty"`
+	Identity         *activityIdentity `json:"activity_identity,omitempty"`
+	AccessToken      string            `json:"accessToken"`
+	RefreshToken     string            `json:"refreshToken"`
+	DeviceID         string            `json:"deviceId,omitempty"`
+	Phone            string            `json:"phone,omitempty"`
+	ExpiresAt        int64             `json:"expiresAt,omitempty"`
+	RefreshPending   bool              `json:"refresh_pending,omitempty"`
+	RefreshAttempt   string            `json:"refresh_attempt,omitempty"`
+	RefreshStartedAt int64             `json:"refresh_started_at,omitempty"`
 }
 
 // Provider implements inference.Provider for AutoClaw accounts.
