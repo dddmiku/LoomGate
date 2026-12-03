@@ -533,6 +533,7 @@ func main() {
 		PromptText:            cfg.PromptText,
 		PromptActNote:         server.ActNoteFor(cfg.Prompt.ActNote),
 		Update:                updateManager,
+		MaxBodyFromEnv:        os.Getenv("WB2A_MAX_BODY_MB") != "",
 		MaxBodyBytes:          int64(cfg.Server.MaxBodyMB) << 20, // MB → 字节
 		Tasks:                 taskController,
 		Workbench:             workbenchHandler,

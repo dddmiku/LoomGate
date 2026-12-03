@@ -143,6 +143,8 @@ type Config struct {
 	// MaxBodyBytes 聊天请求体大小上限；<=0 兜底 32<<20（32MB）。
 	// 超限直接 413 request_body_too_large（不再静默截断喂给上游，issue #41）。
 	MaxBodyBytes int64
+	// MaxBodyFromEnv locks panel writes when WB2A_MAX_BODY_MB supplies the limit.
+	MaxBodyFromEnv bool
 	// ReasoningLoopGuard is the server default (nil = enabled). An authenticated
 	// key can override it without changing the requested model or reasoning effort.
 	ReasoningLoopGuard *bool
@@ -214,7 +216,8 @@ type Handler struct {
 	// stopOnly 是 ReasoningLoopStopOnly 的运行期值（0 = 关闭，1 = 打开）。
 	// 用原子量而不是改 cfg：管理台热切换要立即作用于新请求，同时又不能让已经
 	// 开始的重发循环读到半个状态。启动时由 Config 播种，之后只由管理接口写。
-	stopOnly atomic.Uint32
+	stopOnly     atomic.Uint32
+	maxBodyBytes atomic.Int64
 	// slotWait 是 Config.SlotWait 解析后的值（nil → DefaultSlotWait）：
 	// 选号热路径每轮都要读，避免每次解引用指针 + 判空。
 	slotWait         time.Duration
@@ -277,6 +280,7 @@ func NewHandler(cfg Config) *Handler {
 	}
 	// 把启动配置播种进运行期开关；之后管理台可以热切换，不必重启。
 	h.SetReasoningLoopStopOnly(cfg.ReasoningLoopStopOnly)
+	h.maxBodyBytes.Store(cfg.MaxBodyBytes)
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.withGeneration(requestlog.ProtocolChat, h.withDecodedRequest(h.chatCompletions))))
 	// Responses API 兼容层（NarraFork / Codex 等客户端走这条）：内部委托 chatCompletions。
 	h.mux.HandleFunc("POST /v1/responses", h.withAuth(h.withGeneration(requestlog.ProtocolResponses, h.withDecodedRequest(h.responses))))
@@ -332,6 +336,8 @@ func NewHandler(cfg Config) *Handler {
 	h.mux.HandleFunc("GET /features/reasoning-loop", h.requireInternal(h.reasoningLoopFeature))
 	h.mux.HandleFunc("POST /features/reasoning-loop", h.requireInternal(h.setReasoningLoopFeature))
 	h.mux.HandleFunc("GET /healthz", h.healthz)
+	h.mux.HandleFunc("GET /runtime/body-limit", h.requireInternal(h.requestBodyLimit))
+	h.mux.HandleFunc("POST /runtime/body-limit", h.requireInternal(h.requestBodyLimit))
 	return h
 }
 
@@ -1521,7 +1527,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 超限直接 413，不把截断的半截 JSON 喂给上游（issue #41：截断 body 让上游
 	// unmarshal 报 unexpected EOF，网关却罚号轮空）。
 	// 413 是网关侧的客户端问题，不打上游、不罚账号、不轮转。
-	limit := h.cfg.MaxBodyBytes
+	limit := h.bodyLimit(r)
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		writeBodyReadError(w, err)

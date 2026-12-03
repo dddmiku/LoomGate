@@ -37,14 +37,14 @@ func (h *Handler) messagesEntry(w http.ResponseWriter, r *http.Request) {
 			writeOpenAIError(w, http.StatusNotImplemented, "not_supported", "the upstream does not provide an exact token-count endpoint; use reported response usage")
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, h.cfg.MaxBodyBytes+1))
+		body, err := io.ReadAll(io.LimitReader(r.Body, h.bodyLimit(r)+1))
 		if err != nil {
 			writeBodyReadError(w, err)
 			return
 		}
 		// 原始（含上传）body 读完时刻，交给 chatCompletions 的 read=/pre= 分段。
 		bodyReadAt := time.Now()
-		if int64(len(body)) > h.cfg.MaxBodyBytes {
+		if int64(len(body)) > h.bodyLimit(r) {
 			writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request_body_too_large", "request body exceeds the configured size limit")
 			return
 		}

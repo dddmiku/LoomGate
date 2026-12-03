@@ -34,7 +34,7 @@ func writeBodyReadError(w http.ResponseWriter, err error) {
 
 // decodeDeflate 解压 deflate 请求体并替换 r.Body；失败时已写好响应，返回 false。
 func (h *Handler) decodeDeflate(w http.ResponseWriter, r *http.Request) bool {
-	limit := h.cfg.MaxBodyBytes
+	limit := h.bodyLimit(r)
 	wire, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	_ = r.Body.Close()
 	if err != nil {
@@ -71,6 +71,7 @@ func (h *Handler) decodeDeflate(w http.ResponseWriter, r *http.Request) bool {
 
 func (h *Handler) withDecodedRequest(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = h.snapshotBodyLimit(r)
 		encoding := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
 		if encoding == "" || encoding == "identity" {
 			next(w, r)
@@ -91,13 +92,13 @@ func (h *Handler) withDecodedRequest(next http.HandlerFunc) http.HandlerFunc {
 			writeOpenAIError(w, http.StatusUnsupportedMediaType, "unsupported_content_encoding", "request Content-Encoding must be gzip, deflate, zstd, or identity")
 			return
 		}
-		wire := http.MaxBytesReader(w, r.Body, h.cfg.MaxBodyBytes)
+		wire := http.MaxBytesReader(w, r.Body, h.bodyLimit(r))
 		var reader io.ReadCloser
 		var err error
 		if encoding == "gzip" {
 			reader, err = gzip.NewReader(wire)
 		} else {
-			memoryLimit := uint64(max(h.cfg.MaxBodyBytes, 8<<20))
+			memoryLimit := uint64(max(h.bodyLimit(r), 8<<20))
 			var decoder *zstd.Decoder
 			decoder, err = zstd.NewReader(wire, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(memoryLimit), zstd.WithDecoderMaxWindow(memoryLimit))
 			if err == nil {
@@ -114,7 +115,7 @@ func (h *Handler) withDecodedRequest(next http.HandlerFunc) http.HandlerFunc {
 			}
 			return
 		}
-		body := &decodedBody{Reader: io.LimitReader(reader, h.cfg.MaxBodyBytes+1), close: func() error { return errors.Join(reader.Close(), wire.Close()) }}
+		body := &decodedBody{Reader: io.LimitReader(reader, h.bodyLimit(r)+1), close: func() error { return errors.Join(reader.Close(), wire.Close()) }}
 		defer body.Close()
 		request := r.Clone(r.Context())
 		request.Header.Del("Content-Encoding")

@@ -91,6 +91,7 @@ class Fixture:
         self.update = {'ok': True, 'status': {'enabled': False, 'current': 'fixture'}}
         self.session = {'ok': True, 'username': 'fixture-admin', 'expiresAt': 4070908800}
         self.lan = {'enabled': True, 'listen': '0.0.0.0:7864', 'allow_cidrs': '192.0.2.0/24', 'has_key': True}
+        self.body_limit = dict(ok=True, configured_mb=8, effective_mb=8, environment_mb=None)
         self.plans = [dict(id='fixture-plan-'+name, provider_id='workbuddy', task_key=name,
                            account_ids=['fixture-workbuddy'], hours=[6], minute=10,
                            timezone='Asia/Shanghai', enabled=False, once_per_day=True)
@@ -176,6 +177,13 @@ class Fixture:
             answer(route, {'ok': True, 'items': []})
         elif path == '/api/features/reasoning-loop':
             answer(route, {'ok': True, 'stop_only': False})
+        elif path == '/api/settings/body-limit':
+            if method == 'POST':
+                value = request.post_data_json['max_body_mb']
+                self.body_limit.update(configured_mb=value, effective_mb=value)
+                answer(route, dict(self.body_limit, saved=True, applied=True))
+            else:
+                answer(route, self.body_limit)
         elif path == '/api/update':
             answer(route, self.update)
         elif path == '/api/update/check' and method == 'POST':
@@ -1389,6 +1397,56 @@ def update_check_is_scoped_and_readback_is_truthful(browser, base):
         f.close()
 
 
+def body_limit_setting(browser, base, case):
+    f = Fixture(browser, base)
+    try:
+        if case == 'environment':
+            f.body_limit.update(configured_mb=32, environment_mb=8)
+        f.page.goto(base+'/#settings')
+        control = f.page.locator('[data-action=body-limit-settings]')
+        control.wait_for()
+        assert '当前生效 8 MB' in f.page.locator('#setting-body-limit').inner_text()
+        if case == 'environment':
+            assert control.is_disabled()
+            assert 'WB2A_MAX_BODY_MB' in f.page.locator('#setting-body-limit').inner_text()
+            assert '已保存 32 MB' in f.page.locator('#setting-body-limit').inner_text()
+            return
+        control.click()
+        f.page.locator('[data-body-limit-recommend]').click()
+        assert f.page.locator('#body-limit-form input').input_value() == '32'
+        if case != 'success':
+            f.hold('/api/settings/body-limit', 'POST')
+        f.page.locator('#body-limit-form [type=submit]').click()
+        if case == 'success':
+            f.page.wait_for_function("!document.querySelector('#dialog').open")
+            assert '当前生效 32 MB' in f.page.locator('#setting-body-limit').inner_text()
+            assert f.body_limit['configured_mb'] == f.body_limit['effective_mb'] == 32
+        else:
+            body = f.wait_held('/api/settings/body-limit', 'POST').request.post_data_json
+            assert body == {'max_body_mb': 32}
+            if case == 'late':
+                open_password_draft(f)
+                f.body_limit.update(configured_mb=32, effective_mb=32)
+                f.release('/api/settings/body-limit', dict(f.body_limit, saved=True, applied=True), 'POST')
+                f.page.wait_for_function("document.querySelector('#setting-body-limit').textContent.includes('当前生效 32 MB')")
+                assert_password_draft(f, 'late body limit save replaced newer draft')
+            elif case == 'failure':
+                f.body_limit.update(configured_mb=32)
+                f.release('/api/settings/body-limit', dict(ok=False, saved=True, applied=False, effective_mb=None, message='配置已保存，当前进程应用结果未确认；请刷新核对。'), 'POST', 503)
+                f.page.locator('#body-limit-form #form-message').wait_for(state='visible')
+                assert '配置已保存' in f.page.locator('#form-message').inner_text()
+                f.page.wait_for_function("document.querySelector('#setting-body-limit').textContent.includes('已保存 32 MB')")
+                assert '当前生效 8 MB' in f.page.locator('#setting-body-limit').inner_text()
+            elif case == 'mismatch':
+                f.release('/api/settings/body-limit', dict(ok=True, saved=True, applied=True, effective_mb=32), 'POST')
+                f.page.locator('#body-limit-form #form-message').wait_for(state='visible')
+                assert '未匹配' in f.page.locator('#form-message').inner_text()
+                assert '当前生效 8 MB' in f.page.locator('#setting-body-limit').inner_text()
+        assert f.requests.count(('POST', '/api/settings/body-limit')) == 1
+    finally:
+        f.close()
+
+
 def main():
     global PANEL
     parser = argparse.ArgumentParser()
@@ -1409,6 +1467,8 @@ def main():
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             tests = [
+                *[('body_limit_'+case, lambda case=case: body_limit_setting(browser, base, case))
+                  for case in ('success', 'environment', 'late', 'failure', 'mismatch')],
                 ('old_step_success_cannot_unlock_new_login', lambda: stale_connection_step(browser, base, False)),
                 ('old_step_failure_cannot_pollute_new_login', lambda: stale_connection_step(browser, base, True)),
                 ('late_plan_save_preserves_second_draft', lambda: late_plan_save(browser, base)),

@@ -1550,10 +1550,47 @@
       };
     });
   }
+  function validBodyLimit(data){return data?.ok===true&&Number.isInteger(data.configured_mb)&&data.configured_mb>0&&Number.isInteger(data.effective_mb)&&data.effective_mb>0&&(data.environment_mb===null||Number.isInteger(data.environment_mb)&&data.environment_mb>0);}
+  function paintBodyLimit(card,data,error=''){
+    if(!card?.isConnected)return;
+    const known=validBodyLimit(data),control=$('[data-action=body-limit-settings]',card);
+    $('[data-body-limit-title]',card).textContent=known?`当前生效 ${data.effective_mb} MB`:'生效上限未读取';
+    $('[data-body-limit-detail]',card).textContent=!known?(error||'未读取到有效状态，请刷新重试。'):`已保存 ${data.configured_mb} MB。`+(data.environment_mb!==null?`环境变量 WB2A_MAX_BODY_MB 覆盖为 ${data.environment_mb} MB；请修改启动环境并重启网关。`:data.configured_mb!==data.effective_mb?'保存值与当前生效值不同，请打开设置核对并重新应用。':'保存后立即作用于后续请求，无需重启。');
+    control.hidden=!known;control.disabled=known&&data.environment_mb!==null;
+  }
+  async function bodyLimitDialog(control){
+    return readDialog('读取请求体上限',()=>api('settings/body-limit'),data=>{
+      if(!validBodyLimit(data))throw new APIError('request_failed',502,'请求体上限未读回，未打开保存表单。');
+      const locked=data.environment_mb!==null;
+      openDialog('请求体上限',`<form id="body-limit-form" class="form"><p>当前生效 ${data.effective_mb} MB · 已保存 ${data.configured_mb} MB</p><p class="muted">推荐 32 MB。可设 1–256 MB 整数；1 MB 按 1,048,576 字节计算。保存后影响新请求，正在处理的请求沿用原上限。反向代理仍有独立的大小限制。</p>${locked?notice('环境变量 WB2A_MAX_BODY_MB 覆盖了此设置，请修改启动环境并重启网关。','warn'):''}<label>请求体上限（MB）<input name="max_body_mb" type="number" min="1" max="256" step="1" required value="${data.configured_mb}" ${locked?'disabled':''}></label><p id="form-message" class="notice error" role="status" hidden></p><div class="actions">${button('close','取消')}<button type="button" data-body-limit-recommend ${locked?'disabled':''}>填入推荐值 32 MB</button><button type="submit" class="primary" ${locked?'disabled':''}>保存并生效</button></div></form>`);
+      const form=$('#body-limit-form'),input=$('[name=max_body_mb]',form),card=$('#setting-body-limit'),generation=state.version;
+      $('[data-body-limit-recommend]',form).onclick=()=>{input.value='32';};
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        const want=Number(input.value),key='body-limit';
+        if(locked||state.pending.has(key)||!Number.isInteger(want)||want<1||want>256)return;
+        state.pending.add(key);
+        const submit=$('[type=submit]',form),message=$('#form-message',form);
+        submit.disabled=true;message.hidden=true;
+        try{
+          const receipt=await api('settings/body-limit',{body:{max_body_mb:want},signal:null});
+          if(receipt.saved!==true||receipt.applied!==true||receipt.effective_mb!==want)throw new APIError('request_failed',502,'保存或生效结果未确认，请刷新核对。');
+          const saved=await api('settings/body-limit',{signal:null});
+          if(generation===state.version)paintBodyLimit(card,saved);
+          if(!validBodyLimit(saved)||saved.configured_mb!==want||saved.effective_mb!==want||saved.environment_mb!==null)throw new APIError('request_failed',502,'保存后的配置与实际生效值未匹配，请刷新核对。');
+          if(ownsDialog(form)){closeDialog();if(control?.isConnected)control.focus({preventScroll:true});toast(`请求体上限已保存并核验生效：${want} MB。`);}
+        }catch(error){
+          if(ownsDialog(form)){message.textContent=error instanceof APIError?error.message:'保存结果未确认，请刷新核对后再操作。';message.hidden=false;}
+          try{const actual=await api('settings/body-limit',{signal:null});if(generation===state.version)paintBodyLimit(card,actual);}catch{if(generation===state.version)paintBodyLimit(card,null,'当前生效值未确认，请刷新核对。');}
+        }finally{state.pending.delete(key);submit.disabled=locked;}
+      };
+    });
+  }
   async function settings() {
     const generation=state.version;
-    const [session,snapshot,loop,update]=await Promise.allSettled([
+    const [session,snapshot,loop,update,bodyLimit]=await Promise.allSettled([
       api('session'), api('state'), api('features/reasoning-loop'), api('update',{allowNotOK:true}),
+      api('settings/body-limit'),
     ]);
     if(generation!==state.version)return;
     if(session.status==='rejected')throw session.reason;
@@ -1573,12 +1610,16 @@
       <section class="panel" id="setting-loop"><div class="panel-title"><h2>重复推理保护</h2></div>
         <div class="settings-line"><div><h3></h3><p class="setting-detail"></p></div>${button('loop-toggle','改为命中即停','hidden','quiet')}</div>
       </section>
+      <section class="panel" id="setting-body-limit"><div class="panel-title"><h2>请求体上限</h2></div>
+        <div class="settings-line"><div><h3 data-body-limit-title></h3><p data-body-limit-detail></p></div>${button('body-limit-settings','调整','hidden','quiet')}</div>
+      </section>
       <section class="panel" id="setting-update"><div class="panel-title"><h2>迁移与更新</h2></div>
         <div class="update-notice"></div><dl class="detail-specs update-facts" hidden></dl><p data-update-action-status class="notice warn" role="status" hidden></p>
         <div class="section-gap actions">${button('update-check','检查更新','','quiet')}${button('update-apply','更新','hidden','primary')}<span class="update-badge"></span></div>
       </section>
     </div>`);
     paintLoopSetting($('#setting-loop'),loop.value?.stop_only,loop.reason?.message);
+    paintBodyLimit($('#setting-body-limit'),bodyLimit.value,bodyLimit.reason?.message);
     paintUpdateCard($('#setting-update'),update.value,update.reason?.message);
     if(readUpdateIntent()||updateTransitioning(update.value?.status))state.poll=setTimeout(()=>readUpdateStatus($('#setting-update'),generation),1000);
   }
@@ -1880,6 +1921,7 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     if(name==='usage-apply'){const from=document.getElementById('usage-from')?.value||'',to=document.getElementById('usage-to')?.value||'';if(from&&to&&from>to){toast('起始日期不能晚于结束日期。');return;}state.usageRange={from,to};filterUsage();return;}
     if(name==='usage-reset'){state.usageRange={from:'',to:''};filterUsage();return;}
     if(name==='lan-settings'){await lanSettingsDialog(element);return;}
+    if(name==='body-limit-settings'){await bodyLimitDialog(element);return;}
     if(name==='loop-toggle'){
       const card=element.closest('#setting-loop');
       const want=element.dataset.stopOnly!=='true';

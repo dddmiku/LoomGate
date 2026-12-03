@@ -120,10 +120,10 @@ func (h *Handler) providerChat(w http.ResponseWriter, r *http.Request, body []by
 	// a large tool catalog) was rejected here with an opaque 413 before any
 	// provider was called. A configurable 32 MiB server that silently rejects at
 	// 8 MiB is worse than either limit alone.
-	if h.cfg.MaxBodyBytes > 0 && int64(len(body)) > h.cfg.MaxBodyBytes {
+	if h.bodyLimit(r) > 0 && int64(len(body)) > h.bodyLimit(r) {
 		st.status = 413
 		writeOpenAIError(w, 413, "request_body_too_large",
-			fmt.Sprintf("请求体超过 %d MB 上限：请压缩内容或调大 server.max_body_mb 配置后重试", h.cfg.MaxBodyBytes>>20))
+			fmt.Sprintf("请求体超过 %d MB 上限：请压缩内容或调大 server.max_body_mb 配置后重试", h.bodyLimit(r)>>20))
 		return
 	}
 	var text string
@@ -191,8 +191,8 @@ func (h *Handler) providerChat(w http.ResponseWriter, r *http.Request, body []by
 	// rather than a model-side context decision, so it must not contradict the
 	// configured body limit or the catalog.
 	maxDialogueChars := 32 << 20
-	if h.cfg.MaxBodyBytes > 0 {
-		maxDialogueChars = int(h.cfg.MaxBodyBytes)
+	if h.bodyLimit(r) > 0 {
+		maxDialogueChars = int(h.bodyLimit(r))
 	}
 	parsed := []inference.Message{}
 	total := 0

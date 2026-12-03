@@ -403,6 +403,9 @@ func (s *Server) serveGet(w http.ResponseWriter, r *http.Request, path string) {
 	case path == "/api/update":
 		s.gatewayAdmin(w, r, http.MethodGet, "/update", nil)
 		return
+	case path == "/api/settings/body-limit":
+		s.requestBodyLimit(w, r, nil)
+		return
 	case path == "/api/features/reasoning-loop":
 		s.gatewayAdmin(w, r, http.MethodGet, "/features/reasoning-loop", nil)
 		return
@@ -516,6 +519,8 @@ func (s *Server) servePost(w http.ResponseWriter, r *http.Request, path string) 
 		writeJSON(w, http.StatusOK, s.serviceRestart(r.Context()))
 	case "/api/lan":
 		writeJSON(w, http.StatusOK, s.lanToggle(r.Context(), body))
+	case "/api/settings/body-limit":
+		s.requestBodyLimit(w, r, body)
 	case "/api/features/reasoning-loop":
 		writeJSON(w, http.StatusOK, s.reasoningLoopToggle(r.Context(), body))
 	case "/api/update/check", "/api/update/apply":
@@ -654,6 +659,7 @@ func (s *Server) rejectUnreadBody(w http.ResponseWriter, r *http.Request, code i
 
 // actionShapes 是每个写接口允许的字段集合；不在表里的接口不做字段限制。
 var actionShapes = map[string][]string{
+	"/api/settings/body-limit":     {"max_body_mb"},
 	"/api/auth/login":              {"username", "password"},
 	"/api/auth/logout":             {},
 	"/api/auth/password":           {"current", "username", "password", "confirm"},

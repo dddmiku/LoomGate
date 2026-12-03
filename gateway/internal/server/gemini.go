@@ -51,14 +51,14 @@ func (h *Handler) geminiContent(w http.ResponseWriter, r *http.Request) {
 		gw.failure(400, "invalid_request", err.Error())
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, h.cfg.MaxBodyBytes+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, h.bodyLimit(r)+1))
 	if err != nil {
 		writeBodyReadError(gw, err)
 		return
 	}
 	// 原始（含上传）body 读完时刻，交给 chatCompletions 的 read=/pre= 分段。
 	bodyReadAt := time.Now()
-	if int64(len(body)) > h.cfg.MaxBodyBytes {
+	if int64(len(body)) > h.bodyLimit(r) {
 		gw.failure(413, "request_body_too_large", "request body exceeds the configured size limit")
 		return
 	}

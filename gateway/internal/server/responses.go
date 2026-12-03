@@ -1284,7 +1284,7 @@ func customInputFromArgs(args string) string {
 // 做反向翻译。之所以不重新实现一遍轮转循环：那条路径里有账号租约、粘性绑定、失败轮转、
 // 错误分类与冷却策略（约 340 行），复制一份必然与主路径漂移。
 func (h *Handler) responses(w http.ResponseWriter, r *http.Request) {
-	limit := h.cfg.MaxBodyBytes
+	limit := h.bodyLimit(r)
 	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		writeBodyReadError(w, err)
