@@ -35,7 +35,7 @@
 HTTPS 站点可将路径原样转给 `7863`。以下片段放在已配置证书的 nginx `server` 内：
 
 ```nginx
-client_max_body_size 8m;
+client_max_body_size 32m;
 location / {
     proxy_pass http://127.0.0.1:7863;
     proxy_http_version 1.1;

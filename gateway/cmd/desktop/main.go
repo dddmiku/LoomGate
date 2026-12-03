@@ -106,7 +106,7 @@ func defaultConfig() string {
 		"auth_dir":        "./auths",
 		"state_file":      "./data/state.json",
 		"server": map[string]any{
-			"max_body_mb": 8,
+			"max_body_mb": 32,
 		},
 		"update": map[string]any{"enabled": false},
 		"schedule": map[string]any{

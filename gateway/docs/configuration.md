@@ -16,7 +16,7 @@
 | `usage_file` | 密钥库同目录下 `usage.json`（无密钥库时为不启用） | 按 API key 累计的 token 用量账本 |
 | `auth_dir` | `./auths` | 启动时加载 `workbuddy*.json` |
 | `state_file` | `./data/state.json` | 账号池状态文件 |
-| `server.max_body_mb` | `8` | 入站请求体上限，必须大于 0 |
+| `server.max_body_mb` | `32` | 入站请求体上限，必须大于 0（默认 32，与生产 nginx 一致；长 Codex 会话常达 8–32MB） |
 | `server.outbound_image_budget_mb` | `7` | 出站图片字节预算；非正数关闭裁剪 |
 | `prompt.mode` | `passthrough` | 保留客户端指令；`custom` 才执行显式替换 |
 | `prompt.file` | 空 | `custom` 模式使用的提示词文件 |

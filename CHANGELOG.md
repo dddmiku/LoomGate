@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.20
+
+- 入站请求体上限默认值从 8MB 提升到 32MB，与生产 nginx 一致。此前默认 8MB 会让真实 Codex 长历史（responses_lite 会把历史每次 view_image 的截图原样重传，实测 471 条会话即 8.62MB）在网关自身前置 413，上游一次都没调用。出站仍守 outbound_image_budget_mb（默认 7MB）按最旧图片裁剪，入站放宽不会把超大请求怼给上游。
+- 同步 ReadTimeout 60s→180s（32MB 在约 4Mbps 上行需 ~64s，原值会掐断合法大请求），并修正配置示例、桌面/安卓内嵌默认值、configuration.md 与 panel.md 的 nginx client_max_body_size。
+- 修复 provider 路径 textOfContent 用 len(part)!=2 判文本，导致带 cache_control 等额外字段的 text part 被整段丢弃、本可成功的请求变 400。
+- 上游错误原文回给调用方前增加凭据兜底脱敏（RedactUpstreamDetail）：只抹掉 Bearer/sk-/token 键值形态，保留其余原文与错误码，避免账号令牌经错误体透传。
+
 ## v1.0.19
 
 - 修复官方返回带 `Bearer ` 前缀的访问令牌时，网关再次拼接前缀导致活动接口报 410000 的问题；模型、活动及钱包请求统一兼容原始令牌和已有前缀的存量账号。

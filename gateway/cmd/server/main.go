@@ -688,8 +688,10 @@ func main() {
 		ConnState:         connectionState,
 		ReadHeaderTimeout: 30 * time.Second,
 		// ReadTimeout 覆盖整个请求读取（含 body）：防慢速 body 拖死连接。
-		// 取值大于 MaxBodyMB 在常规带宽下的上传耗时；聊天请求体上限默认 8MB。
-		ReadTimeout: 60 * time.Second,
+		// 取值须大于 MaxBodyMB 在常规上行带宽下的上传耗时；聊天请求体默认 32MB，
+		// 32MB 在约 4Mbps 上行需 ~64s，故取 180s 留足余量（慢速攻击仍由
+		// ReadHeaderTimeout 与各请求体上限兜底）。
+		ReadTimeout: 180 * time.Second,
 		// IdleTimeout keep-alive 空闲连接回收：配合 ctx 传播（FIX-2）防连接泄漏堆积。
 		// 注意：SSE 流式响应期间连接非空闲，不受此项掐断；不设全局 WriteTimeout
 		// （长流式生成合法时长可达数分钟，全局 WriteTimeout 会误杀在途 SSE）。

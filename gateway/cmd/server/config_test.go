@@ -567,14 +567,14 @@ func TestBadSessionTTL(t *testing.T) {
 	}
 }
 
-// TestMaxBodyDefault 默认 max_body_mb=8。
+// TestMaxBodyDefault 默认 max_body_mb=32。
 func TestMaxBodyDefault(t *testing.T) {
 	c := Default()
 	if err := c.normalize(); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if c.Server.MaxBodyMB != 8 {
-		t.Errorf("max_body_mb=%d want 8", c.Server.MaxBodyMB)
+	if c.Server.MaxBodyMB != 32 {
+		t.Errorf("max_body_mb=%d want 32", c.Server.MaxBodyMB)
 	}
 }
 

@@ -190,7 +190,7 @@ func (h *Handler) providerChat(w http.ResponseWriter, r *http.Request, body []by
 	// unbounded request bodies (the server's own byte limit already applies)
 	// rather than a model-side context decision, so it must not contradict the
 	// configured body limit or the catalog.
-	maxDialogueChars := 8 << 20
+	maxDialogueChars := 32 << 20
 	if h.cfg.MaxBodyBytes > 0 {
 		maxDialogueChars = int(h.cfg.MaxBodyBytes)
 	}
@@ -503,10 +503,18 @@ func textOfContent(raw json.RawMessage) string {
 	var b strings.Builder
 	for _, part := range parts {
 		var kind, text string
-		if len(part) != 2 || json.Unmarshal(part["type"], &kind) != nil || kind != "text" || json.Unmarshal(part["text"], &text) != nil {
+		// 只按 type 判文本，不要求 part 恰好两个键：客户端常在 text part 上附带
+		// cache_control 等额外字段，此前 len(part)!=2 会把整段正文丢掉，
+		// 让本可成功的请求变成「无可读文本」的 400。
+		// 非文本 part（图片等）一律跳过；若整条消息没有任何文本存活，
+		// 调用方会按「无法承载的输入」明确 400，而不是静默改写（见
+		// TestProviderIncompleteFailureAndUnsupportedInputDoNotSucceed）。
+		if json.Unmarshal(part["type"], &kind) != nil || kind != "text" {
 			continue
 		}
-		b.WriteString(text)
+		if json.Unmarshal(part["text"], &text) == nil {
+			b.WriteString(text)
+		}
 	}
 	return b.String()
 }

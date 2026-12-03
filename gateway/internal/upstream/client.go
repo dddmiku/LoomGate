@@ -286,6 +286,19 @@ func ContentBlockedClientMessage(body string) string {
 	return fmt.Sprintf(contentBlockedClientMsg, contentBlockedKeyword(body))
 }
 
+// secretLikePattern 匹配上游错误体里可能回显的凭据形态：Bearer 令牌、sk- 密钥、
+// 常见 token/secret/authorization 键值对。用于把上游原文回给调用方前做兜底脱敏。
+var secretLikePattern = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}|sk-[A-Za-z0-9._-]{8,}|("?(?:access_token|refresh_token|device_token|api_key|authorization|password|secret)"?\s*[:=]\s*"?)[^"\s,;}]{6,}`)
+
+// RedactUpstreamDetail 对上游客端可见的错误原文做兜底脱敏：抹掉可能回显的
+// 令牌/密钥，避免把账号凭据透传给调用方。不改变错误分类与语义，只清洗正文。
+func RedactUpstreamDetail(body string) string {
+	if body == "" {
+		return body
+	}
+	return secretLikePattern.ReplaceAllString(body, "${1}[redacted]")
+}
+
 // contentBlockedKeyword 从审核文案抽出分类关键词；抽不到则回「违禁词」。
 func contentBlockedKeyword(body string) string {
 	text := body

@@ -65,7 +65,7 @@ type Config struct {
 	StateFile string `json:"state_file"` // ./data/state.json
 
 	Server struct {
-		// MaxBodyMB 聊天请求体大小上限（单位 MB，默认 8）。
+		// MaxBodyMB 聊天请求体大小上限（单位 MB，默认 32）。
 		// 请求体超过该值直接返回 413 request_body_too_large，不再静默截断后喂给上游
 		// （issue #41：截断的 JSON 让上游 unmarshal 报 unexpected EOF，网关却罚号）。
 		// 0/负数视为非法 → normalize 回落默认并记录。
@@ -275,7 +275,11 @@ func Default() *Config {
 	}
 	c.Cooldown.SoftRate = "600s"
 	c.Cooldown.SoftRateMax = "2h"
-	c.Server.MaxBodyMB = 8 // 请求体上限默认 8MB
+	// 请求体上限默认 32MB。8MB 对真实 Codex 长历史偏小：responses_lite 会话会把
+	// 历史里每次 view_image 的截图原样重传，实测 471 条会话即 8.62MB（27 张图占
+	// 7.53MB），8MB 会在网关自身前置 413，且 0 次上游调用。入站放宽到 32MB，
+	// 出站仍由 OutboundImageBudgetMB（默认 7MB）裁剪到上游可接受体积。
+	c.Server.MaxBodyMB = 32
 	// 出站预算默认 7MB：留在网关 8MB 入站边界之内；调整入站上限时须同步复核本值。
 	c.Server.OutboundImageBudgetMB = 7
 	// 仅供已退役字段的兼容校验，不参与运行时用量处理。

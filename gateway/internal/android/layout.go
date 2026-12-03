@@ -92,7 +92,7 @@ func DefaultConfig() string {
   "auth_dir": "./auths",
   "state_file": "./data/state.json",
   "server": {
-    "max_body_mb": 8
+    "max_body_mb": 32
   },
   "update": {
     "enabled": true

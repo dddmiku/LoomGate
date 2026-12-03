@@ -140,7 +140,7 @@ type Config struct {
 	// 上游原文长什么样。冻结后死一个号还能抓包对比、针对性修；代价是当次请求失败。
 	// 只拦 11140 本身：14017（trial not activated）仍按模型级避让继续轮转。
 	FreezeOnAccountFault bool
-	// MaxBodyBytes 聊天请求体大小上限；<=0 兜底 8<<20（8MB）。
+	// MaxBodyBytes 聊天请求体大小上限；<=0 兜底 32<<20（32MB）。
 	// 超限直接 413 request_body_too_large（不再静默截断喂给上游，issue #41）。
 	MaxBodyBytes int64
 	// ReasoningLoopGuard is the server default (nil = enabled). An authenticated
@@ -261,7 +261,7 @@ func NewHandler(cfg Config) *Handler {
 		cfg.PromptMode = "passthrough" // 缺省 passthrough：透传客户端原始 system
 	}
 	if cfg.MaxBodyBytes <= 0 {
-		cfg.MaxBodyBytes = 8 << 20 // 请求体上限兜底 8MB
+		cfg.MaxBodyBytes = 32 << 20 // 请求体上限兜底 32MB（与 config 默认一致）
 	}
 	if cfg.KeyLimits == nil {
 		cfg.KeyLimits = keylimit.NewMemory()
@@ -2169,7 +2169,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					"上游原文交给调用方",
 					softRotate, logfmt.UID8(acct.UID), bareModel)
 				releaseHeld()
-				writeOpenAIError(w, http.StatusBadRequest, "upstream_channel_rejected", string(respBody))
+				writeOpenAIError(w, http.StatusBadRequest, "upstream_channel_rejected", upstream.RedactUpstreamDetail(string(respBody)))
 				st.status = http.StatusBadRequest
 				return
 			}
@@ -2234,7 +2234,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					// 空 body 兜底：无上游原文可透传，保留可读分类文案（不编造原文）。
 					msg = "content blocked by upstream content firewall"
 				}
-				writeOpenAIError(w, http.StatusBadRequest, "content_blocked", msg)
+				writeOpenAIError(w, http.StatusBadRequest, "content_blocked", upstream.RedactUpstreamDetail(msg))
 				st.status = http.StatusBadRequest
 				return
 			}
@@ -2320,8 +2320,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 仍然记账：这个号确实坏了，不该被后续请求反复选中。
 				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel)
 				releaseHeld()
-				// error-passthrough：code/msg/requestId 原样交给调用方，便于抓包比对。
-				writeOpenAIError(w, http.StatusBadRequest, "upstream_account_fault", string(respBody))
+				// error-passthrough：code/msg/requestId 原样交给调用方，便于抓包比对；
+				// 仅抹掉可能回显的令牌/密钥形态，不改其余原文。
+				writeOpenAIError(w, http.StatusBadRequest, "upstream_account_fault", upstream.RedactUpstreamDetail(string(respBody)))
 				st.status = http.StatusBadRequest
 				return
 			}
@@ -2480,7 +2481,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 					log.Printf("WARN: [服务] 上游拒绝本次请求（不可重试，账号不冷却）uid=%s 模型=%s code=%d 原文=%s",
 						logfmt.UID8(acct.UID), bareModel, rejection.Code, logfmt.Truncate(rejection.Message, 200))
 					releaseHeld()
-					writeOpenAIError(w, st.status, "upstream_rejected_request", rejection.Detail())
+					writeOpenAIError(w, st.status, "upstream_rejected_request", upstream.RedactUpstreamDetail(rejection.Detail()))
 					return
 				}
 				st.status = http.StatusBadGateway
@@ -2638,8 +2639,8 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			msg = "rate limited: all accounts are cooling down, please wait a moment and try again"
 		}
 		if s := strings.TrimSpace(ue.Msg); s != "" {
-			// 上游原文优先：透传 code/msg/requestId，不拼接本地前缀。
-			msg = s
+			// 上游原文优先：透传 code/msg/requestId，不拼接本地前缀；仅抹掉令牌形态。
+			msg = upstream.RedactUpstreamDetail(s)
 		}
 	}
 	// 已经开始的流里不能再写 JSON 错误体：客户端会把它当成 SSE 事件解析，得到

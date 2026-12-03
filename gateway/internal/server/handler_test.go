@@ -207,8 +207,8 @@ func TestChatOversizedBodyReturns413(t *testing.T) {
 	}
 }
 
-// TestChatOversizedBodyDefaultLimitHeader 未显式设置 MaxBodyBytes 时兜底 8MB：
-// 8MB+1 的请求体必须 413（不再静默截断喂给上游，issue #41 根因）。
+// TestChatOversizedBodyDefaultLimitHeader 未显式设置 MaxBodyBytes 时兜底 32MB：
+// 32MB+1 的请求体必须 413（不再静默截断喂给上游，issue #41 根因）。
 func TestChatOversizedBodyDefaultLimit(t *testing.T) {
 	var calls int
 	up := newFakeUpstream(t, func(authz string) (int, string, bool) {
@@ -216,14 +216,14 @@ func TestChatOversizedBodyDefaultLimit(t *testing.T) {
 		return 200, sseOK, true
 	})
 	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
-	h := NewHandler(Config{Pool: p, Upstream: up}) // 不注入 MaxBodyBytes → 默认 8MB
+	h := NewHandler(Config{Pool: p, Upstream: up}) // 不注入 MaxBodyBytes → 默认 32MB
 
-	body := make([]byte, 8<<20+1) // 8MB+1
+	body := make([]byte, 32<<20+1) // 32MB+1
 	copy(body, `{"model":"glm-5.2","messages":[]}`)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body)))
 	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("code=%d want 413 (8MB+1 must be rejected)", rec.Code)
+		t.Fatalf("code=%d want 413 (32MB+1 must be rejected)", rec.Code)
 	}
 	if calls != 0 {
 		t.Errorf("upstream must not be called, got %d", calls)

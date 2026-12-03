@@ -7,7 +7,7 @@
   "auth_dir": "./auths",
   "state_file": "./data/state.json",
   "server": {
-    "max_body_mb": 8,
+    "max_body_mb": 32,
     "outbound_image_budget_mb": 7
   },
   "cooldown": {
