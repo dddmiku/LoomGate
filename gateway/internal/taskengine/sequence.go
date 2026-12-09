@@ -312,6 +312,13 @@ func (e *Engine) runAdmittedTask(ctx context.Context, runID string, task Task, a
 	defer func() {
 		// A diagnostic write must never change the action result, completion
 		// ledger or retry behavior. Missing results remain visibly unclassified.
+		//
+		// 但「本周期此前已完成」这一路径已经在 runTask 里写过带 AlreadyDone
+		// 的结果；这里再写一次会把标记覆盖成 false，统计就把已签到算成
+		// 「无需执行」。已有标记时保留原记录。
+		if e.taskResultAlreadyDone(runID, task) {
+			return
+		}
 		_ = e.recordTaskResult(runID, task, normalizeTaskResult(status, err))
 	}()
 	e.mu.Lock()

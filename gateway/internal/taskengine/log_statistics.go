@@ -103,6 +103,12 @@ func taskLogStatisticsWithPending(r Run, pending map[string]logAccountKind) Task
 		if result.Status == StatusSucceeded || result.Status == StatusSkipped {
 			resolved[key] = true
 		}
+		// 本周期此前已完成（AlreadyDone）的跳过要算成功：目标状态已达成，
+		// 只是这次没有重复执行。真正的「条件不满足」仍计入无需执行。
+		if result.Status == StatusSkipped && result.AlreadyDone {
+			mark(result.AccountID, logVerified)
+			continue
+		}
 		mark(result.AccountID, logResultKind(result.Status))
 	}
 	observe := func(account, task string) {

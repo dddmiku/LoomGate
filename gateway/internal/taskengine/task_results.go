@@ -43,10 +43,37 @@ func validTaskResult(run Run, result TaskResult) bool {
 	return IDPattern.MatchString(result.AccountID) && len(result.TaskKey) > 0 && len(result.TaskKey) <= 512 && utf8.ValidString(result.TaskKey) && len(result.PeriodKey) <= 512 && utf8.ValidString(result.PeriodKey) && terminalTaskResult(result.Status) && taskIncluded(run.TaskKey, run.TaskSequence, result.TaskKey) && (len(run.AccountIDs) == 0 || contains(run.AccountIDs, result.AccountID)) && (run.ExpectedPeriodKey == "" || result.PeriodKey == run.ExpectedPeriodKey)
 }
 
+// recordTaskResultDone 记一条「本周期此前已完成」的结果：状态是 Skipped
+// （没有发起任何操作），但带 AlreadyDone 标记，统计时计入成功。
+func (e *Engine) recordTaskResultDone(runID string, task Task) error {
+	return e.recordTaskResultWith(runID, task, StatusSkipped, true)
+}
+
+// taskResultAlreadyDone 报告这条任务在本轮是否已记为「此前已完成」。
+func (e *Engine) taskResultAlreadyDone(runID string, task Task) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, run := range e.state.Runs {
+		if run.ID != runID {
+			continue
+		}
+		for _, result := range run.TaskResults {
+			if result.AccountID == task.AccountID && result.TaskKey == task.Key && result.PeriodKey == task.PeriodKey && result.AlreadyDone {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // recordTaskResult is best effort and never touches action evidence. The caller
 // must return its original business outcome even when this projection cannot be
 // written. An existing result can be reconciled; the bound never evicts evidence.
 func (e *Engine) recordTaskResult(runID string, task Task, status Status) error {
+	return e.recordTaskResultWith(runID, task, status, false)
+}
+
+func (e *Engine) recordTaskResultWith(runID string, task Task, status Status, alreadyDone bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, pending := e.state.Uncertain[taskKey(task)]; pending {
@@ -62,7 +89,7 @@ func (e *Engine) recordTaskResult(runID string, task Task, status Status) error 
 		if !run.TaskResultTracking {
 			return nil
 		}
-		result := TaskResult{AccountID: task.AccountID, TaskKey: task.Key, PeriodKey: task.PeriodKey, Status: status}
+		result := TaskResult{AccountID: task.AccountID, TaskKey: task.Key, PeriodKey: task.PeriodKey, Status: status, AlreadyDone: alreadyDone}
 		if !validTaskResult(run, result) {
 			return ErrInvalid
 		}

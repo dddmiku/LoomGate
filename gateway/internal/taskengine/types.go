@@ -305,6 +305,10 @@ type TaskResult struct {
 	TaskKey   string `json:"task_key"`
 	PeriodKey string `json:"period_key,omitempty"`
 	Status    Status `json:"status"`
+	// AlreadyDone 标记「本周期此前已完成，因此本次没有重复执行」。
+	// 它和「条件不满足所以跳过」是两回事：前者目标状态已达成（例如今天
+	// 已经签过到），统计时应计入成功；后者只是这次没事可做。
+	AlreadyDone bool `json:"already_done,omitempty"`
 }
 
 type Run struct {

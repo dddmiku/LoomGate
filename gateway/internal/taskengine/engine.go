@@ -809,6 +809,10 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 	}
 	e.mu.Unlock()
 	if done && (t.Once || t.OncePerDay) {
+		// 本周期此前已完成，所以这次不再重复执行。结果仍是 Skipped（没有
+		// 发起任何操作），但要标记成 AlreadyDone：统计时应算成功，因为目标
+		// 状态已经达成（例如今天已经签过到），而不是「这次没事可做」。
+		_ = e.recordTaskResultDone(id, t)
 		return StatusSkipped, nil
 	}
 	o, err := e.record(ctx, id, t, StageInspect, func(stageCtx context.Context) (Observation, error) { return a.Inspect(stageCtx, t) })
