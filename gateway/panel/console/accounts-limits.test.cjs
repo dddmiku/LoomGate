@@ -17,7 +17,7 @@ function creditCell(credit, querying = true) {
 }
 
 function seam() {
-  const body = source.slice(source.indexOf('  function limitNotices('), source.indexOf('  async function modelPage('));
+  const body = source.slice(source.indexOf('  function limitNotices('), source.indexOf('  async function tasks('));
   const context = {esc: (x) => String(x ?? ''), date: (x) => String(x ?? '')};
   vm.createContext(context);
   vm.runInContext(body + '\nthis.limitNotices = limitNotices;this.limitShortReason = limitShortReason;', context);
