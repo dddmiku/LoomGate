@@ -10,6 +10,7 @@ package taskproviders
 // 因此这个顺序也是兼容契约。
 var workbuddyCatalog = []moduleCatalogEntry{
 	{provider: "workbuddy", plan: checkinPlan, build: newCheckinModule},
+	{provider: "workbuddy", plan: checkinGlobalPlan, build: newCheckinGlobalModule},
 	{provider: "workbuddy", plan: balancePlan, build: newBalanceModule},
 	{provider: "workbuddy", plan: growthPlan, build: newGrowthModule},
 	{provider: "workbuddy", plan: travelPlan, build: newTravelModule},

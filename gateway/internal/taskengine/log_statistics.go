@@ -200,7 +200,23 @@ func (s TaskLogStatistics) lines() []string {
 	if !s.ScopeKnown {
 		scope = "已记录账号"
 	}
-	line := fmt.Sprintf("本轮统计：%s %d｜已核验 %d｜失败 %d｜需人工 %d｜待核验 %d｜跳过 %d", scope, s.Accounts, s.Verified, s.Failed, s.Manual, s.Uncertain, s.Skipped)
+	// 输出用业务语言，不用引擎内部阶段名。用户要的是「成功几个、失败几个」：
+	//   - Verified  = 成功（本操作已被官方确认；签到场景里"今日已签到"也算成功，
+	//                 因为目标状态已经达成，不必也不该再提交一次）
+	//   - Failed    = 失败
+	//   - Manual    = 需要人工（官方明确要求人去完成）
+	//   - Uncertain = 结果未知（提交后没拿到确定回执，不能当成成功或失败）
+	//   - Skipped   = 本次不需要执行（条件不满足，非失败也非成功）
+	line := fmt.Sprintf("本轮统计：%s %d｜成功 %d｜失败 %d", scope, s.Accounts, s.Verified, s.Failed)
+	if s.Manual > 0 {
+		line += fmt.Sprintf("｜需要人工 %d", s.Manual)
+	}
+	if s.Uncertain > 0 {
+		line += fmt.Sprintf("｜结果未知 %d", s.Uncertain)
+	}
+	if s.Skipped > 0 {
+		line += fmt.Sprintf("｜无需执行 %d", s.Skipped)
+	}
 	for _, extra := range []struct {
 		label string
 		count int
@@ -223,6 +239,9 @@ func (s TaskLogStatistics) lines() []string {
 			reason += "（" + strings.Join(details, "、") + "）"
 		}
 		lines = append(lines, reason)
+	}
+	if s.Uncertain > 0 {
+		lines = append(lines, "结果未知表示提交后没有拿到确定的官方回执：既不能算成功，也不该直接重试。请核对官方状态后再决定。")
 	}
 	if s.Unclassified > 0 {
 		lines = append(lines, "部分记录缺少逐项最终结果，未从步骤成功或日志文字反推账号成功。")

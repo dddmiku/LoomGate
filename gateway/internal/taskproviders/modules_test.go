@@ -185,8 +185,10 @@ func TestBalanceIsIndependentScopedReadAndUpdatesPool(t *testing.T) {
 		t.Fatal("growth failure not isolated")
 	}
 	for _, task := range rows.Tasks {
-		if task.AccountID == "global-fixture" && task.Key != "balance" {
-			t.Fatal("global received task mutation")
+		// global 账号只应看到只读任务与它自己的签到；任何写型业务任务都
+		// 不该出现在这里（那说明 realm 过滤失效，会拿错域名动别人的号）。
+		if task.AccountID == "global-fixture" && task.Key != "balance" && task.Key != "checkin-global" {
+			t.Fatalf("global received task mutation: %s", task.Key)
 		}
 	}
 	r, err := e.Submit(taskengine.Request{ProviderID: "workbuddy", TaskKey: "balance", AccountIDs: []string{"global-fixture"}})

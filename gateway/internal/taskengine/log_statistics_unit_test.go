@@ -118,7 +118,7 @@ func TestTaskLogStatisticsFooterSurvivesVerboseLogTruncation(t *testing.T) {
 		r.Steps = append(r.Steps, Step{AccountID: "account-a", TaskKey: "checkin", Status: StatusSucceeded, Stage: StageInspect, Summary: "合成过程信息"})
 	}
 	lines := taskLogLines(r)
-	if len(lines) > 2000 || !strings.Contains(lines[len(lines)-1], "本轮统计：账号 1｜已核验 0｜失败 1") || !strings.Contains(strings.Join(lines, "\n"), "另有") {
+	if len(lines) > 2000 || !strings.Contains(lines[len(lines)-1], "本轮统计：账号 1｜成功 0｜失败 1") || !strings.Contains(strings.Join(lines, "\n"), "另有") {
 		t.Fatal("long log dropped its final statistics")
 	}
 }

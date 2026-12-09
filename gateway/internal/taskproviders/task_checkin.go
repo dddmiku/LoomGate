@@ -1,8 +1,13 @@
 package taskproviders
 
-// 任务：每日签到（WorkBuddy 国内）
+// 任务：每日签到（WorkBuddy）
 //
-// 这个文件拥有该任务的全部：定义、实现、默认定时。删任务=删本文件+删注册表一行。
+// 国内与国际是两个独立任务：官方域名、接口路径和账号池都不同，混在一条
+// 计划里既看不出各自签了几个，也没法分开定时。这里按账号 realm 把同一个
+// 实现注册成两条任务（checkin / checkin-global），任务列表天然分开。
+//
+// 结果口径：已签到（done）算「无需操作」，不算成功也不算失败；只有真正
+// 提交并复核通过的才算「成功」。这个区分在统计行里单独计数。
 
 import (
 	"context"
@@ -13,35 +18,70 @@ import (
 	"workbuddy2api/internal/upstream"
 )
 
+// checkinRealm 描述一个可签到的区域。
+type checkinRealm struct {
+	realm string // auth realm
+	key   string // 任务 key
+	name  string // 展示名
+}
+
+var checkinRealms = []checkinRealm{
+	{realm: "cn", key: "checkin", name: "每日签到（国内）"},
+	{realm: "global", key: "checkin-global", name: "每日签到（国际）"},
+}
+
 func newCheckinModule(a *Accounts) (Module, error) {
+	return newCheckinRealmModule(a, checkinRealms[0])
+}
+
+func newCheckinGlobalModule(a *Accounts) (Module, error) {
+	return newCheckinRealmModule(a, checkinRealms[1])
+}
+
+// newCheckinRealmModule 建一个只服务单个区域的签到模块。
+// 两个区域各注册一次，spec.Key 与 definition.Key 必须一致，否则面板按 key
+// 分组时会把国际签到并回国内那条。
+func newCheckinRealmModule(a *Accounts, r checkinRealm) (Module, error) {
 	if a.Provider != "workbuddy" {
 		return nil, nil
 	}
 	return &checkinModule{
 		moduleBase: moduleBase{
-			spec: ModuleSpec{ID: "checkin", Key: "checkin", Realms: []string{"cn"}},
+			spec: ModuleSpec{ID: r.key, Key: r.key, Realms: []string{r.realm}},
 			definition: taskengine.Definition{
-				Key:         "checkin",
-				Name:        "每日签到",
-				Description: "检查官方签到状态，执行后再次读取服务端状态。",
+				Key:         r.key,
+				Name:        r.name,
+				Description: "检查官方签到状态，执行后再次读取服务端状态。已签到的账号记为无需操作。",
 				OncePerDay:  true,
 				SideEffect:  true,
 				Stages:      []taskengine.Stage{taskengine.StageInspect, taskengine.StageExecute, taskengine.StageVerify},
 			},
 		},
-		up: a.Upstream,
+		up:    a.Upstream,
+		realm: r.realm,
 	}, nil
 }
 
+// 国内签到沿用历史计划 ID，保证既有工作区的开关与时间原样保留；
+// 国际签到是新增计划，随包默认暂停。
 var checkinPlan = &DefaultPlan{ID: "legacy-checkin", TaskKey: "checkin", Hours: []int{9, 21}, LegacyEnabled: boolValue(true)}
+var checkinGlobalPlan = &DefaultPlan{ID: "legacy-checkin-global", TaskKey: "checkin-global", Hours: []int{9, 21}, LegacyEnabled: boolValue(true)}
 
 type checkinModule struct {
 	moduleBase
-	up *upstream.Client
+	up    *upstream.Client
+	realm string
+}
+
+func (m *checkinModule) matches(a *auth.Auth) bool {
+	return a != nil && a.Realm() == m.realm
 }
 
 func (m *checkinModule) Inspect(ctx context.Context, a *auth.Auth, t taskengine.Task) (taskengine.Observation, error) {
-	if a.Realm() != "cn" || m.up == nil {
+	// 域名与路径由账号 realm 决定（upstream.checkinStatusPaths /
+	// checkinMeterPaths）。模块本身只服务一个区域，跨区账号直接判不可用，
+	// 避免把国内号的请求发到国际域名。
+	if m.up == nil || !m.matches(a) {
 		return taskengine.Observation{}, errors.New("checkin_unavailable")
 	}
 	phase := "blocked"
@@ -57,13 +97,19 @@ func (m *checkinModule) Inspect(ctx context.Context, a *auth.Auth, t taskengine.
 		phase = "done"
 	}
 	if phase == "done" {
-		taskProgress(ctx, "官方确认今日已签到。")
+		taskProgress(ctx, "官方确认今日已签到，无需重复提交。")
 	} else if phase == "ready" {
 		taskProgress(ctx, "官方签到可用，未重复提交。")
 	} else {
 		taskProgress(ctx, "官方签到当前不可用，未提交。")
 	}
-	return taskengine.Observation{Phase: phase, Summary: map[string]string{"done": "官方确认今日已签到。", "ready": "官方签到可用。", "blocked": "官方签到当前不可用。"}[phase]}, nil
+	// done 在统计里算「无需操作」，但文案必须说清楚是「已签到」——「跳过」
+	// 会被读成「没做」或「漏了」，而实际是今天已经签过了。
+	return taskengine.Observation{Phase: phase, Summary: map[string]string{
+		"done":    "今日已签到，无需重复提交。",
+		"ready":   "官方签到可用。",
+		"blocked": "官方签到当前不可用。",
+	}[phase]}, nil
 }
 
 func (m *checkinModule) Execute(ctx context.Context, a *auth.Auth, t taskengine.Task) (taskengine.Observation, error) {

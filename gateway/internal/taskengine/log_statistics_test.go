@@ -40,9 +40,11 @@ func TestTaskLogStatisticsCountAccountsInsteadOfSuccessfulSteps(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := strings.Join(log.Lines, "\n")
-	for _, want := range []string{"本轮统计：账号 6｜已核验 4｜失败 0｜需人工 2｜待核验 0｜跳过 0", "其中官方明确拒绝：2 个账号（9074 × 2）"} {
+	// 输出用业务口径：inspect 确认已完成（done）的 4 个账号算「成功」——
+	// 目标状态已达成；9074 拒绝的 2 个是「需要人工」。
+	for _, want := range []string{"本轮统计：账号 6｜成功 4｜失败 0｜需要人工 2", "其中官方明确拒绝：2 个账号（9074 × 2）"} {
 		if !strings.Contains(output, want) {
-			t.Errorf("log lacks accurate account statistics %q", want)
+			t.Errorf("log lacks %q; actual:\n%s", want, output)
 		}
 	}
 }

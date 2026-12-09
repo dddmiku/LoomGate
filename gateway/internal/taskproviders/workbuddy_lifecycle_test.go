@@ -171,7 +171,20 @@ func lifecycleSetup(t *testing.T) (*Accounts, *lifecycleFixture, *pool.Pool) {
 		t.Fatal(e)
 	}
 	// Exercise the production registered lifecycle modules without legacy endpoints.
-	a.Modules = a.Modules[3:]
+	// 不能按索引切（[3:]）：注册表新增一个任务就会整体错位，测试会静默测到
+	// 另一组模块。这里按 spec 显式挑出 lifecycle 那一组。
+	keep := map[string]bool{
+		"travel": true, "redemption": true, "makeup": true,
+		"resources": true, "compensation": true, "lottery": true,
+		"buddy_box": true, "keepalive": true,
+	}
+	filtered := make([]Module, 0, len(keep))
+	for _, m := range a.Modules {
+		if keep[m.Spec().ID] {
+			filtered = append(filtered, m)
+		}
+	}
+	a.Modules = filtered
 	return a, f, p
 }
 func lifecycleEngine(t *testing.T, a *Accounts, path string) *taskengine.Engine {
