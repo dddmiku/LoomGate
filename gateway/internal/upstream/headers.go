@@ -35,7 +35,11 @@ const (
 	// 版本段过旧本身就是指纹：上游按 UA 解析客户端版本，5.8.x 已是上一个版本。
 	// 注意国际版第二段是**小写连字符** `workbuddy-ai`（与首段 `WorkBuddy` 不同大小写），
 	// 见 defaultWorkBuddyUAFor。
-	defaultClientVersion = "5.9.3"
+	//
+	// 2026-12-03 双端安装包核对（本机 WorkBuddy 5.12.3 / WorkBuddy AI 5.12.3）：
+	//   两端 versions/5.12.3/resources/install-manifest.json 均为 appVersion 5.12.3，
+	//   内置 @genie/agent-cli 均为 2.181.0（CN 与 AI 一致）。
+	defaultClientVersion = "5.12.3"
 	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。对齐官方内置 CLI
 	// （cli/package.json publishConfig.customPackage.version）。
 	//
@@ -44,7 +48,9 @@ const (
 	// 该值同时是 X-IDE-Version 之外唯一随包升级而变动的版本段。
 	//
 	// 2026-10-17 再次抓包：随 5.8.x 升级到 2.161.0（双端一致）。
-	defaultCliVersion = "2.165.0"
+	//
+	// 2026-12-03：5.12.3 分发包内置 @genie/agent-cli 2.181.0（双端一致）。
+	defaultCliVersion = "2.181.0"
 
 	originRefererCN     = "https://www.codebuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"

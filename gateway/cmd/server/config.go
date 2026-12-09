@@ -125,11 +125,11 @@ type Config struct {
 		// 自定义值改写。
 		UserAgent string `json:"user_agent"`
 		// ClientVersion WorkBuddy 客户端版本段（出站 UA 的 `WorkBuddy/<ver>` 与白名单
-		// 头组 X-IDE-Version 的取值）。空 = 内置默认（对齐官方 5.7.6 分发包）；
+		// 头组 X-IDE-Version 的取值）。空 = 内置默认（对齐官方 5.12.3 分发包）；
 		// 显式配置（如升级后的桌面包版本）则随配置走。
 		ClientVersion string `json:"client_version"`
 		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（对齐官方内置 CLI
-		// 2.156.0）；显式配置则随配置走。
+		// 2.181.0）；显式配置则随配置走。
 		CliVersion string `json:"cli_version"`
 
 		// ChannelDumpDir 渠道拒绝（11128）时的**完整出站报文**落盘目录。
