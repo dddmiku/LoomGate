@@ -61,8 +61,8 @@ def run(installer,root,out):
    page.goto('http://127.0.0.1:17864/admin/');page.locator('#username').fill(fields['username'].strip());page.locator('#password').fill(fields['password'].strip());page.locator('#login-submit').click();page.locator('[data-workspace-overview]').wait_for()
    def api(path):return page.request.get('http://127.0.0.1:17864/admin/api/'+path).json()
    work=api('workbench');account_view=api('workbench/accounts');legacy=api('state');requests=api('requests?limit=1&offset=0')
-   assert isinstance(work['schedules'],list) and len(work['schedules'])==17 and account_view['accounts']==[] and legacy['accounts']==[]
-   assert len({plan['id'] for plan in work['schedules']})==17
+   assert isinstance(work['schedules'],list) and len(work['schedules'])==18 and account_view['accounts']==[] and legacy['accounts']==[]
+   assert len({plan['id'] for plan in work['schedules']})==18
    weekly=next(plan for plan in work['schedules'] if plan['id']=='autoclaw-weekly-credits')
    assert weekly['provider_id']=='autoclaw' and weekly['task_key']=='weekly-credits' and weekly['enabled'] is False
    assert weekly['hours']==[0] and weekly['minute']==5 and weekly['weekdays']==[1] and weekly['timezone']=='Asia/Shanghai'
@@ -88,12 +88,12 @@ def run(installer,root,out):
    page.locator('#navigation a[href="#tasks"]').click()
    # 任务页不再回源探测上游目录（2026-12-09 用户要求）：没有 catalog 请求可等，
    # 改为直接断言表格按随包计划渲染完成。空工作区下目录本来就是空的，这条
-   # 断言真正要守的是「13 条计划照常可见、页面不卡在加载态」。
-   page.wait_for_function("location.hash==='#tasks'&&document.querySelector('#task-list:not(.loading)')&&document.querySelectorAll('#task-list [data-plan-row]').length===13&&!document.querySelector('#task-list').textContent.includes('正在读取账号状态')&&document.querySelector('#view').dataset.loadState==='ready'")
+   # 断言真正要守的是「14 条计划照常可见、页面不卡在加载态」。
+   page.wait_for_function("location.hash==='#tasks'&&document.querySelector('#task-list:not(.loading)')&&document.querySelectorAll('#task-list [data-plan-row]').length===14&&!document.querySelector('#task-list').textContent.includes('正在读取账号状态')&&document.querySelector('#view').dataset.loadState==='ready'")
    assert page.locator('#navigation a[href="#tasks"]').get_attribute('aria-current')=='page'
-   assert page.locator('#task-list [data-plan-row]').count()==13
+   assert page.locator('#task-list [data-plan-row]').count()==14
    assert api('workbench')['runs']==[] and api('requests?limit=1&offset=0')['total']==0
-   report['task_ui_contract']={'catalog_tasks':0,'catalog_issues':0,'visible_workbuddy_plan_rows':13,'runs':0,'inference_requests':0}
+   report['task_ui_contract']={'catalog_tasks':0,'catalog_issues':0,'visible_workbuddy_plan_rows':14,'runs':0,'inference_requests':0}
    page.screenshot(path=str(out/'installed-desktop.png'),full_page=True);report['screenshots'].append('installed-desktop.png')
    page.set_viewport_size({'width':390,'height':844});assert page.evaluate('document.documentElement.scrollWidth<=innerWidth+1');page.screenshot(path=str(out/'installed-mobile.png'),full_page=True);report['screenshots'].append('installed-mobile.png')
    assert not report['page_errors'] and not report['console_errors'] and not report['external_requests'];browser.close()
