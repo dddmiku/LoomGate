@@ -258,7 +258,10 @@ func openWorkbenchWithScheduleDefaults(stateDir string, p *pool.Pool, up *upstre
 	if err != nil {
 		return nil, nil, err
 	}
-	count, importErr := workbench.engine.ImportDefaultSchedulesOnce("loomgate-builtin-v3", plans)
+	// generation 决定「这套内置计划是否已补齐过」。升级到 v4 是因为新增了
+	// 国际签到（legacy-checkin-global）：已经跑过 v3 的工作区不会再导入，
+	// 升级 generation 让它补一次，已存在的计划按 ID 跳过、不受影响。
+	count, importErr := workbench.engine.ImportDefaultSchedulesOnce("loomgate-builtin-v4", plans)
 	if importErr != nil {
 		log.Printf("[task-engine] 内置计划补齐失败（下次启动会重试）：%v", importErr)
 	} else if count > 0 {
