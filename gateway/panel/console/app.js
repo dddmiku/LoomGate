@@ -706,11 +706,14 @@
   }
   // 上次执行结果：任务页唯一保留的「状态」信息。它来自引擎自己记录的运行，
   // 不需要任何上游请求，因此永远有确定答案（要么有一条记录，要么明说没有）。
+  // 状态词单独一套：labels 是给「目录/连接」用的（succeeded 读作「已核验完成」），
+  // 放在执行记录里会被读成「核验了什么」，这里按运行语义重新措辞。
+  const runStatusText={queued:'排队中',running:'执行中',succeeded:'成功',failed:'失败',canceled:'已取消',uncertain:'待复核',skipped:'已跳过'};
   function planLastRunCell(plan){
     const run=planLatestRun(plan);
     if(!run)return '<span class="small muted">尚未执行</span>';
     const when=shortTime(run.finished_at||run.started_at);
-    const text=labels[run.status]||run.status||'未知';
+    const text=runStatusText[run.status]||run.status||'未知';
     const tone=run.status==='succeeded'?'ready':run.status==='failed'?'failed':run.status==='uncertain'?'stale':run.status==='running'?'ready':'neutral';
     return `<span data-plan-last-run="${esc(run.status||'')}">${badge(tone,text)}<p class="small muted">${esc(when)}</p></span>`;
   }
