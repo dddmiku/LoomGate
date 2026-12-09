@@ -44,10 +44,10 @@ test('single task execution uses its own account only', () => {
 test('a run without an explicit account range is cancelled', () => {
   const r = drive(null);
   assert.equal(r.opened, false, 'no confirmation dialog without an explicit range');
-  assert.ok(/没有可执行的账号范围/.test(r.toast || ''));
+  assert.ok(/没有已启用账号/.test(r.toast || ''));
 });
 test('a task without any account range is cancelled, never widened to all', () => {
   const r = drive({provider_id: 'workbuddy', key: 'balance'});
   assert.equal(r.opened, false, 'no confirmation dialog without an explicit range');
-  assert.ok(/没有可执行的账号范围/.test(r.toast || ''));
+  assert.ok(/没有已启用账号/.test(r.toast || ''));
 });

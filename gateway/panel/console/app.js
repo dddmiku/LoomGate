@@ -20,7 +20,7 @@
   };
   const number = value => typeof value === 'number' ? value.toLocaleString('zh-CN') : '—';
   const token = value => window.LoomGateTokens.html(value);
-  const state = {route:'', version:0, controller:null, providers:null, models:[], catalogs:[], modelProvider:'', modelAccount:'', modelOffset:0, modelGroupPage:0, modelChannel:'', search:'', capability:'', taskProvider:'', tasks:[], usageRange:null, taskCache:null, schedules:[], runs:[], keys:[], pending:new Set(), poll:null, taskLogGeneration:0};
+  const state = {route:'', version:0, controller:null, providers:null, models:[], catalogs:[], modelProvider:'', modelAccount:'', modelOffset:0, modelGroupPage:0, modelChannel:'', search:'', capability:'', taskProvider:'', tasks:[], taskAccounts:[], usageRange:null, taskCache:null, schedules:[], runs:[], keys:[], pending:new Set(), poll:null, taskLogGeneration:0};
   // Task names are a display convenience, not state: remember the last names the
   // server actually returned so a page refresh on 执行计划/执行记录 still shows
   // "每日签到" instead of a raw task key or "已保存的任务". Bounded and best-effort.
@@ -648,26 +648,6 @@
   }
 
 
-  // 任务按「任务定义」聚合：同一 provider + task_key 只出现一次，账号数收进
-  // 摘要与详情。176 条「每个号 × 每个任务」会把真正的任务差异淹没（用户反馈）。
-  function groupTasks(tasks) {
-    const map=new Map();
-    for(const t of tasks){
-      // 同一区域内各账号发现的任务集合相同（WorkBuddy cn/global 各自一套、
-      // Trae 独立一套）。按「区域 + 任务」聚合，账号只在详情里逐条展示，
-      // 避免 176 条「账号 × 任务」平铺（用户反馈：每个号都列一次没有意义）。
-      const realm=t.realm||'';
-      const key=t.provider_id+'\u0000'+realm+'\u0000'+t.key;
-      let g=map.get(key);
-      if(!g){g={key:t.key,provider_id:t.provider_id,realm,name:t.name,description:t.description,once:t.once,once_per_day:t.once_per_day,manual_only:t.manual_only,reward:t.reward,accounts:[]};map.set(key,g);}
-      g.accounts.push(t);
-      // 能力取并集：只要任一账号声明手动/奖励，就在组上提示。
-      if(t.manual_only)g.manual_only=true;
-      if(!g.reward&&t.reward)g.reward=t.reward;
-    }
-    return [...map.values()].sort((a,b)=>a.name.localeCompare(b.name,'zh-Hans-CN')||realmLabel(a.realm).localeCompare(realmLabel(b.realm),'zh-Hans-CN'));
-  }
-  function realmLabel(realm){return ({cn:'国内区',global:'国际区',trae:'Trae 区'})[realm]||'全部区域';}
   // One page for automation, in the shape of a cron panel. Rows come from the
   // plans the build ships with (workbench.schedules), not from whatever the
   // upstream catalog happened to return this minute: a task must stay visible
@@ -680,10 +660,12 @@
     state.taskProvider=state.taskProvider||state.providers[0]?.id||'';
     const generation=state.version;
     installViewContent(heading(button('reload','刷新','','quiet'))+
-      `<div class="context-bar scope-toolbar">${providerFilter('task-provider',state.taskProvider)}</div><div id="task-discovery-notice"></div><div id="task-list" class="loading">正在读取任务…</div><div id="task-guard"></div>`);
+      `<div class="context-bar scope-toolbar">${providerFilter('task-provider',state.taskProvider)}</div><div id="task-list" class="loading">正在读取任务…</div><div id="task-guard"></div>`);
     bindProviderFilter('task-provider',value=>{state.taskProviderPicked=true;state.taskProvider=value;});
-    // 三个读取各自独立：账号列表读不到不该让任务表消失；计划读取失败则没有
-    // 东西可画，必须如实说明，而不是永远停在「正在读取任务…」。
+    // 两个读取都只碰本地状态：计划与开关来自服务端保存的 task-engine.json，
+    // 账号列表来自本地账号库。任务页不再逐个账号回源探测上游目录——那一步
+    // 慢、经常卡在「正在读取账号状态」，而且对「这条定时会不会按时跑」没有
+    // 任何决策价值。要看真实执行结果，看每行的「上次执行」和「日志」。
     let accounts=[],work={schedules:[],runs:[]},workFailed=false;
     const [a,w]=await Promise.allSettled([accountsFor(state.taskProvider),api('workbench')]);
     if(generation!==state.version)return;
@@ -698,73 +680,50 @@
     }
     state.schedules=(work.schedules||[]).filter(s=>s.provider_id===state.taskProvider);
     state.runs=work.runs||[];
-    // 任务页先按「随包发布的计划」立刻画出整张表：任务名、定时、开关都来自
-    // 本地，不依赖任何一次上游目录读取。账号状态是唯一需要实时目录的列，
-    // 它晚到就晚填、失败就写「状态未读取」，绝不拿加载占位或错误墙顶掉任务表。
-    state.tasks=[];
-    state.taskGroups=[];
-    paintTaskList([],'pending',accounts,workFailed);
-    // Account state is enrichment only, loaded after the table is already up.
-    let data={tasks:[],issues:[]},catalogState='ready';
-    try{data=await api('workbench/catalog?'+new URLSearchParams({provider:state.taskProvider}));}
-    catch(e){if(e.name==='AbortError')return;catalogState='failed';}
-    if(generation!==state.version)return;
-    state.tasks=data.tasks||[];
-    state.taskGroups=groupTasks(state.tasks);
-    state.taskNames=state.taskNames||new Map();
-    for(const t of state.tasks){
-      state.taskNames.set(t.provider_id+'\u0000'+(t.realm||'')+'\u0000'+t.key,t.name);
-      state.taskNames.set(t.provider_id+'\u0000\u0000'+t.key,t.name);
-    }
-    saveTaskNames(state.taskNames);
-    paintTaskList(data.issues||[],catalogState,accounts,workFailed);
-  }
-  // A discovered task belongs to a plan when the plan's key covers it. Module
-  // plans use a trailing slash ("growth/") and match every task under it.
-  function planKeyMatches(pattern,key){
-    if(!pattern||pattern==='*')return true;
-    if(pattern===key)return true;
-    return pattern.endsWith('/')&&String(key||'').startsWith(pattern);
-  }
-  function groupsForPlan(plan){
-    const selectors=Array.isArray(plan.task_sequence)&&plan.task_sequence.length?plan.task_sequence:[plan.task_key];
-    return state.taskGroups.filter(g=>g.provider_id===plan.provider_id&&selectors.some(selector=>planKeyMatches(selector,g.key)));
+    state.taskAccounts=accounts.filter(a=>a.enabled);
+    paintTaskList(workFailed);
   }
   function scheduleText(s){
     if(!s)return '';
     return (s.weekdays?.length?'每周'+s.weekdays.map(d=>'日一二三四五六'[d]).join('、')+' ':'')+(s.hours||[]).map(h=>String(h).padStart(2,'0')+':'+String(s.minute||0).padStart(2,'0')).join('、');
   }
-  // catalogState: 'pending'（表格已画出、账号状态还在读）| 'ready' | 'failed'。
-  // 三种「没有目录行」的原因必须分开写：把「还在读」或「读取失败」显示成
-  // 「目录暂无此任务」，等于告诉用户这个任务不存在——而它明明就在表里。
-  function planSummary(groups,catalogState){
-    if(!groups.length)return catalogState==='pending'?'正在读取账号状态':catalogState==='failed'?'账号状态未读取':'目录暂无此任务';
-    const counts={claimable:0,pending:0,ready:0,manual:0,blocked:0,done:0,unknown:0};
-    for(const g of groups)for(const t of g.accounts){const p=t.state?.phase;counts[p&&counts[p]!==undefined?p:'unknown']++;}
-    return [counts.claimable?counts.claimable+' 可领取':counts.ready?counts.ready+' 待执行':counts.done?counts.done+' 已完成':counts.manual?counts.manual+' 需人工':'',counts.blocked?counts.blocked+' 暂不可用':''].filter(Boolean).join(' · ')||'等待核验';
+  // 计划的 task_key 可能是模块前缀（"growth/"），也可能是通配 "*"。执行记录里的
+  // task_key 是具体任务，所以「这条计划最近跑过什么」必须按前缀匹配。
+  function planKeyMatches(pattern,key){
+    if(!pattern||pattern==='*')return true;
+    if(pattern===key)return true;
+    return pattern.endsWith('/')&&String(key||'').startsWith(pattern);
   }
   function paintTaskGuard(){
     const guard=$('#task-guard');if(!guard)return;
     guard.innerHTML=sessionStorage.getItem('loomgate.unconfirmedRun')?notice('上次执行请求结果未确认。请核对执行时间、服务和账号；不要直接重复提交。','warn')+button('review-submission','核对后解除提交保护'):'';
   }
-  function paintTaskList(issues,catalogState,accounts=[],workFailed=false){
-    const box=$('#task-discovery-notice');if(box)box.remove();
+  // planLatestRun 取这条计划最近一次执行。手动运行（schedule_id 为空）也算，
+  // 因为它同样证明了「这条定时对应的工作现在是什么状态」。
+  function planLatestRun(plan){
+    const rows=(state.runs||[]).filter(r=>r.provider_id===plan.provider_id&&planKeyMatches(plan.task_key,r.task_key));
+    return rows[0]||null;
+  }
+  // 上次执行结果：任务页唯一保留的「状态」信息。它来自引擎自己记录的运行，
+  // 不需要任何上游请求，因此永远有确定答案（要么有一条记录，要么明说没有）。
+  function planLastRunCell(plan){
+    const run=planLatestRun(plan);
+    if(!run)return '<span class="small muted">尚未执行</span>';
+    const when=shortTime(run.finished_at||run.started_at);
+    const text=labels[run.status]||run.status||'未知';
+    const tone=run.status==='succeeded'?'ready':run.status==='failed'?'failed':run.status==='uncertain'?'stale':run.status==='running'?'ready':'neutral';
+    return `<span data-plan-last-run="${esc(run.status||'')}">${badge(tone,text)}<p class="small muted">${esc(when)}</p></span>`;
+  }
+  function paintTaskList(workFailed=false){
     const list=$('#task-list');
     if(!list)return;
     paintTaskGuard();
-    if(issues.length){
-      const byModule=new Map();for(const x of issues){byModule.set(x.module_id,(byModule.get(x.module_id)||0)+1);}
-      const summary=[...byModule.entries()].map(([name,n])=>n>1?`${name} × ${n}`:name).join('、');
-      const notice=document.createElement('details');notice.className='notice warn';notice.id='task-discovery-notice';notice.setAttribute('role','status');notice.dataset.discoveryIssues=String(issues.length);
-      notice.innerHTML=`<summary>${issues.length} 项任务目录未能读取（${esc(summary)}）· 定时与开关仍可管理</summary><p class="small">这些分区的对应模块本轮没有返回目录，通常是上游暂时不可用或该账号没有此项任务。账号状态会显示「目录不可用」，但计划与开关不受影响。</p><ul class="issue-list">${issues.map(x=>`<li><code>${esc(x.module_id)}</code> · ${esc(x.account_id)} · ${esc(errorLabels[x.error_code]||x.error_code||'目录不可用')}</li>`).join('')}</ul>`;
-      $('#task-list').before(notice);
-    }
     list.classList.remove('loading');
     if(workFailed){list.innerHTML=notice('任务计划本次未能从服务读取。任务表与开关都来自服务端保存的计划，不会凭空生成，也不会在读取失败时显示成「没有任务」。','warn')+button('reload','重新读取');
       return;
     }
-    if(!state.schedules.length && !state.taskGroups.length){
-      list.innerHTML=empty('当前没有可管理的任务','任务与定时随版本发布；账号目录本轮也没有返回任务。');
+    if(!state.schedules.length){
+      list.innerHTML=empty('当前没有可管理的任务','任务与定时随版本发布；请确认已选择有随包计划的服务。');
       return;
     }
     const sections=new Map();
@@ -776,48 +735,26 @@
     const rows=[];
     state.planRows=[];
     for(const [label,plans] of sections){
-      const totalAccounts=accounts.filter(a=>a.enabled).length;
-      rows.push(`<tr class="task-section"><th colspan="6">${esc(label)}<span class="small muted"> · ${plans.length} 项任务 · ${totalAccounts} 个账号</span></th></tr>`);
+      const totalAccounts=state.taskAccounts.length;
+      rows.push(`<tr class="task-section"><th colspan="5">${esc(label)}<span class="small muted"> · ${plans.length} 项任务 · ${totalAccounts} 个已启用账号</span></th></tr>`);
       for(const plan of plans){
-        const groups=groupsForPlan(plan);
-        const summary=planSummary(groups,catalogState);
-        const pending=groups.some(g=>g.accounts.some(t=>t.pending_verification));
+        const pending=(state.runs||[]).some(r=>r.provider_id===plan.provider_id&&planKeyMatches(plan.task_key,r.task_key)&&r.status==='uncertain');
         const name=taskLabel(plan.provider_id,'',plan.task_key);
         const idx=state.planRows.length;
-        state.planRows.push({plan,groups});
+        state.planRows.push({plan});
         const disabled=!plan.enabled;
         rows.push(`<tr data-plan-row="${esc(plan.id)}" data-task="${esc(plan.task_key)}" class="${disabled?'plan-paused':''}">
           <td class="log-expander" data-label=""><button type="button" data-action="task-log" data-plan-index="${idx}" aria-expanded="false" aria-label="展开最近执行日志">▸</button></td>
-          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span>${pending?' · 上次结果未确认':''}${groups.some(g=>g.manual_only)?' · 含需人工任务':''}</p></td>
-          <td data-label="账号状态"><span class="small">${esc(summary)}</span></td>
+          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span>${pending?' · 上次结果未确认':''}</p></td>
+          <td data-label="上次执行">${planLastRunCell(plan)}</td>
           <td data-label="定时" data-plan-timing><strong>${esc(scheduleText(plan))}</strong><p class="small muted">${esc(plan.timezone||'')}</p></td>
           <td data-label="状态"><button type="button" class="switch ${plan.enabled?'on':''}" role="switch" aria-checked="${plan.enabled?'true':'false'}" aria-label="${esc(name)}定时${plan.enabled?'已启用':'已暂停'}" data-action="toggle-schedule" data-index="${state.schedules.indexOf(plan)}" data-lock><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-text">${plan.enabled?'已启用':'已暂停'}</span></button></td>
           <td data-label="操作"><div class="actions">${button('run-plan','运行',`data-plan-index="${idx}"`,'compact')}${button('edit-plan-time','定时',`data-plan-index="${idx}"`,'quiet compact')}${button('task-log','日志',`data-plan-index="${idx}"`,'quiet compact')}</div></td>
         </tr>`);
       }
     }
-    // 目录发现但不在随包计划里的任务：保留可见与可运行，
-    // 但不伪造定时。它们的状态完全来自本轮目录。
-    const covered=new Set();
-    for(const plan of state.schedules)for(const g of groupsForPlan(plan))covered.add(g.provider_id+'\u0000'+(g.realm||'')+'\u0000'+g.key);
-    const extras=state.taskGroups.filter(g=>!covered.has(g.provider_id+'\u0000'+(g.realm||'')+'\u0000'+g.key));
-    if(extras.length){
-      rows.push(`<tr class="task-section"><th colspan="6">目录发现<span class="small muted"> · ${extras.length} 项任务 · 无随包定时</span></th></tr>`);
-      for(const g of extras){
-        const idx=state.planRows.length;
-        state.planRows.push({plan:null,groups:[g]});
-        rows.push(`<tr data-task="${esc(g.key)}">
-          <td class="log-expander" data-label=""><button type="button" data-action="task-log" data-plan-index="${idx}" aria-expanded="false" aria-label="展开最近执行日志">▸</button></td>
-          <td data-label="任务"><strong>${esc(g.name)}</strong><p class="small muted">${g.once?'一次性':g.once_per_day?'每日':'按需'}${g.manual_only?' · 需要人工':''}</p></td>
-          <td data-label="账号状态"><span class="small">${esc(planSummary([g],catalogState))}</span></td>
-          <td data-label="定时"><span class="muted">未定时</span></td>
-          <td data-label="状态">${badge('neutral','—')}</td>
-          <td data-label="操作"><div class="actions">${g.manual_only?button('manual-plan','查看要求',`data-plan-index="${idx}"`,'quiet compact'):button('run-plan','运行',`data-plan-index="${idx}"`,'compact')}${button('task-log','日志',`data-plan-index="${idx}"`,'quiet compact')}</div></td>
-        </tr>`);
-      }
-    }
     // 任务页只列任务与计划。执行历史在「执行记录」页；任务输出日志在每行的「日志」里。
-    list.innerHTML=`<div class="task-table-wrap"><table class="task-table"><thead><tr><th></th><th>任务</th><th>账号状态</th><th>定时</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`+(catalogState==='failed'?'<p class="small muted">账号状态本轮未读取；任务、定时与开关仍来自本地，照常可用。</p>':'');
+    list.innerHTML=`<div class="task-table-wrap"><table class="task-table"><thead><tr><th></th><th>任务</th><th>上次执行</th><th>定时</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
   const taskErrors={provider_rejected:'官方服务拒绝了此操作',operation_unconfirmed:'操作结果未确认',account_identity_changed:'账号或绑定发生变化',authentication_required:'需要重新登录',task_expired:'任务标识已过期',operation_not_eligible:'当前尚不满足操作条件',provider_busy:'官方客户端正忙',upstream_failed:'上游操作未成功'};
   // 「日志」显示任务自己的输出（旧版行为）：最近一次运行的文本行，而不是
@@ -874,20 +811,20 @@
 
   // 一条计划「运行」时作用在哪些账号上：
   //   1. 计划自己保存了账号范围 → 就用它（操作员显式选择过）；
-  //   2. 否则用实时目录里这条计划覆盖到的账号；
-  //   3. 目录本轮不可用（没有账号行）→ 返回空数组。**空绝不等于全部**：
-  //      看不到账号就不知道会动谁，宁可拒绝并说明原因，也不扩大执行范围。
+  //   2. 否则用本服务当前已启用的账号（本地账号库，纯读，不回源探测上游）；
+  //   3. 本地一个可用账号都没有 → 返回空数组。**空绝不等于全部**：
+  //      引擎会把空范围解释成「该服务全部已启用账号」，那正是我们要拒绝的
+  //      「看不见就不知道会动谁」，宁可说明原因也不发起请求。
   function planRunTask(planRow){
     if(!planRow)return null;
     const plan=planRow.plan;
-    const provider=plan?plan.provider_id:planRow.groups[0]?.provider_id;
-    const key=plan?plan.task_key:planRow.groups[0]?.key;
+    const provider=plan?.provider_id;
+    const key=plan?.task_key;
     if(!provider||!key)return null;
-    const planScope=Array.isArray(plan?.account_ids)?plan.account_ids.filter(Boolean):[];
-    const groups=planRow.groups||[];
-    const catalogScope=[...new Set(groups.flatMap(g=>(g.accounts||[]).filter(t=>!t.manual_only).map(t=>t.account_id)))];
-    const sequence=Array.isArray(plan?.task_sequence)?plan.task_sequence:[];
-    const accountIDs=planScope.length?planScope:catalogScope;
+    const planScope=Array.isArray(plan.account_ids)?plan.account_ids.filter(Boolean):[];
+    const localScope=(state.taskAccounts||[]).map(a=>a.id).filter(Boolean);
+    const sequence=Array.isArray(plan.task_sequence)?plan.task_sequence:[];
+    const accountIDs=planScope.length?planScope:localScope;
     return {provider_id:provider,key,name:taskLabel(provider,'',key),account_ids:accountIDs,...(sequence.length?{task_sequence:[...sequence]}:{})};
   }
   // Renders one run exactly like the old detail dialog: a run picker at the top
@@ -925,8 +862,9 @@
     const scope=explicit;
     const req={provider_id:task?.provider_id || state.taskProvider,task_key:task?.key || '*',account_ids:scope};
     if(Array.isArray(task?.task_sequence)&&task.task_sequence.length)req.task_sequence=[...task.task_sequence];
-    // 空范围不发起请求：看不到账号就不知道会动谁，宁可拒绝并说明原因，也不扩大范围。
-    if(!scope.length){toast('没有可执行的账号范围：账号状态尚未读取，请先刷新任务目录再运行。');return;}
+    // 空范围不发起请求：本地没有可用账号时，引擎会把空数组解释成「该服务全部
+    // 已启用账号」。看不见就不猜，宁可拒绝并说明原因，也不扩大执行范围。
+    if(!scope.length){toast('当前服务没有已启用账号，无法确定执行范围；请先在「账号」页接入并启用账号。');return;}
     if(sessionStorage.getItem('loomgate.unconfirmedRun')) {toast('上次执行请求结果未确认。请到任务列表核对后继续，避免重复操作。');location.hash='tasks';return;}
     openDialog('确认执行范围',`<form id="run-form" class="form"><p>${esc(task?.name || '当前范围内的全部任务')}</p><div class="notice">服务：${esc(providerName(req.provider_id))}<br>账号：${esc(scope.join('、'))}<br>执行可能产生上游操作。需要人工的任务会保留待处理状态，奖励以服务端复核为准。</div><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','返回')}<button type="submit" class="primary">确认执行</button></div></form>`);
     const form=$('#run-form');
@@ -1639,11 +1577,67 @@
     return data.keys;
   }
   function keyLimitsValue(limits){return ['requests_per_minute','max_concurrent','queue_timeout_seconds'].map(name=>limits?.[name]??0);}
+  // 有效期的比较统一走毫秒时间戳：服务端回的是 Go 的 RFC3339（可能带纳秒、固定 UTC），
+  // 表单产出的是 toISOString()，字符串直接比会永远不相等，保存后的读回核验就会误报。
+  function keyExpiryValue(value){
+    if(value===null||value===undefined||value==='')return null;
+    const when=new Date(value);
+    return Number.isFinite(when.getTime())?when.getTime():null;
+  }
+  // expiryToLocalInput 把服务端时间转成 <input type=datetime-local> 需要的
+  // 「本地时间、无时区后缀」格式；直接塞 ISO 会因为带 Z 而显示空白。
+  function expiryToLocalInput(value){
+    const when=new Date(value);
+    if(!Number.isFinite(when.getTime()))return '';
+    const pad=n=>String(n).padStart(2,'0');
+    return `${when.getFullYear()}-${pad(when.getMonth()+1)}-${pad(when.getDate())}T${pad(when.getHours())}:${pad(when.getMinutes())}`;
+  }
+  // keyExpiryFields 生成「有效期」两个控件。preset 是编辑既有密钥时回填的自定义值，
+  // 留空表示无限制——与密钥库的默认语义一致。
+  function keyExpiryFields(key){
+    const preset=key&&key.expires_at?expiryToLocalInput(key.expires_at):'';
+    const mode=preset?'custom':'none';
+    return `<label>有效期<select name="expiry_mode" data-expiry-mode>`+
+      ['none','7','30','90','365','custom'].map(value=>`<option value="${value}"${value===mode?' selected':''}>${value==='none'?'无限制':value==='custom'?'自定义时间…':value==='365'?'1 年后到期':value+' 天后到期'}</option>`).join('')+
+      `</select></label><label data-expiry-custom${preset?'':' hidden'}>到期时间<input name="expiry_custom" type="datetime-local" value="${esc(preset)}"></label>`;
+  }
+  // keyExpiryFromForm 把表单读成 expires_at 值。
+  // keep 存在且用户没动过自定义时间时返回 unchanged——编辑请求就不带这个字段，
+  // 服务端保持原值。否则「改个备注」也会把已过期的密钥判成非法有效期，
+  // 或者把带秒的到期时间静默截断到分钟。
+  function keyExpiryFromForm(fields,keep){
+    const mode=String(fields.get('expiry_mode')||'none');
+    if(mode==='none')return keep&&!keep.expires_at?{unchanged:true}:{value:null};
+    if(mode==='custom'){
+      const raw=String(fields.get('expiry_custom')||'');
+      if(!raw)return {error:'请选择到期时间，或把有效期改为「无限制」'};
+      if(keep&&keep.expires_at&&raw===keep.preset)return {unchanged:true};
+      const when=new Date(raw);
+      if(!Number.isFinite(when.getTime()))return {error:'到期时间格式不正确'};
+      if(when.getTime()<=Date.now())return {error:'到期时间需要晚于当前时间'};
+      if(when.getTime()>Date.now()+10*365*24*3600*1000)return {error:'有效期不能超过 10 年'};
+      return {value:when.toISOString()};
+    }
+    const days=Number(mode);
+    if(!Number.isFinite(days)||days<=0)return {error:'请选择有效期'};
+    return {value:new Date(Date.now()+days*86400000).toISOString()};
+  }
+  // 编辑弹窗打开后接线：选择「自定义」才显示时间输入框。
+  function wireKeyExpiry(form){
+    const mode=form.querySelector('[data-expiry-mode]'),field=form.querySelector('[data-expiry-custom]');
+    if(!mode||!field)return;
+    mode.addEventListener('change',()=>{field.hidden=mode.value!=='custom';if(mode.value==='custom')field.querySelector('input')?.focus();});
+  }
   function keyEditMatches(saved,want){
     const models=saved?.models??[];
+    // expires_at 只在本次真的提交了该字段时才核对：编辑备注/限流时请求里没有它，
+    // 服务端保持原值，这时拿「未提交」去比必然不相等，会把正常保存误报成不一致。
+    const expiryMatches=!Object.prototype.hasOwnProperty.call(want,'expires_at')||
+      keyExpiryValue(saved?.expires_at)===keyExpiryValue(want.expires_at);
     return Boolean(saved&&saved.id===want.id&&saved.name===want.name&&(saved.note||'')===want.note&&Array.isArray(models)&&
       JSON.stringify([...models].sort())===JSON.stringify([...want.models].sort())&&
-      JSON.stringify(keyLimitsValue(saved.limits))===JSON.stringify(keyLimitsValue(want.limits)));
+      JSON.stringify(keyLimitsValue(saved.limits))===JSON.stringify(keyLimitsValue(want.limits))&&
+      expiryMatches);
   }
   async function mutateKey(id,path,body,after,control){
     const key='key-write:'+id;
@@ -1660,6 +1654,7 @@
     text(row.cells[1]?.querySelector('code'),saved.masked_key||'');
     text(row.cells[1]?.querySelector('p'),keyModelsText(saved.models));
     text(row.querySelector('[data-key-limits]'),limitSummary(saved.limits));
+    text(row.querySelector('[data-key-expiry]'),keyExpiryText(saved));
     const status=row.querySelector('[data-key-enabled]'),toggle=row.querySelector('[data-action=key-toggle]');
     if(toggle?.dataset.enabled!==(saved.enabled?'1':'0')){
       if(status)status.innerHTML=badge(saved.enabled?'ready':'disabled',saved.enabled?'启用':'停用');
@@ -1667,10 +1662,11 @@
     }
   }
   const keyColumns=['名称','密钥','状态','有效期','限流','累计 Token','操作'];
+  function keyExpiryText(k){return k.expires_at?date(k.expires_at):'无限制';}
   function keyCells(k,live=null){
     const liveText=live?`${number(live.requests)} 次/分窗口 · 进行 ${number(live.active)} · 排队 ${number(live.queued)}`:'实时快照未读取';
     const tokens=k.total_tokens===undefined?'—':token(k.total_tokens);
-    return [`<span data-key-row="${esc(k.id)}"><strong>${esc(k.name||'未命名')}</strong><p class="small muted">${esc(k.note||'')}</p></span>`,`<code>${esc(k.masked_key||'')}</code><p class="small muted">${esc(keyModelsText(k.models))}</p>`, `<span data-key-enabled>${badge(k.enabled?'ready':'disabled',k.enabled?'启用':'停用')}</span>`,esc(k.expires_at?date(k.expires_at):'无限制'),`<span data-key-limits>${esc(limitSummary(k.limits))}</span><p class="small muted">${esc(liveText)}</p>`,tokens,button('key-edit','编辑',`data-id="${esc(k.id)}"`,'quiet')+button('key-toggle',k.enabled?'停用':'启用',`data-id="${esc(k.id)}" data-enabled="${k.enabled?'1':'0'}"`,'quiet')+button('key-copy','显示密钥',`data-id="${esc(k.id)}"`,'quiet')+button('key-delete','删除',`data-id="${esc(k.id)}"`,'quiet danger')];
+    return [`<span data-key-row="${esc(k.id)}"><strong>${esc(k.name||'未命名')}</strong><p class="small muted">${esc(k.note||'')}</p></span>`,`<code>${esc(k.masked_key||'')}</code><p class="small muted">${esc(keyModelsText(k.models))}</p>`, `<span data-key-enabled>${badge(k.enabled?'ready':'disabled',k.enabled?'启用':'停用')}</span>`,`<span data-key-expiry>${esc(keyExpiryText(k))}</span>`,`<span data-key-limits>${esc(limitSummary(k.limits))}</span><p class="small muted">${esc(liveText)}</p>`,tokens,button('key-edit','编辑',`data-id="${esc(k.id)}"`,'quiet')+button('key-toggle',k.enabled?'停用':'启用',`data-id="${esc(k.id)}" data-enabled="${k.enabled?'1':'0'}"`,'quiet')+button('key-copy','显示密钥',`data-id="${esc(k.id)}"`,'quiet')+button('key-delete','删除',`data-id="${esc(k.id)}"`,'quiet danger')];
   }
   function insertKeyRow(saved){
     const list=$('#key-list');if(!list)return;
@@ -1714,13 +1710,18 @@
     const key=keyList(data).find(k=>k.id===id);
     if(!key)throw new APIError('request_failed',404,'密钥已不存在，请刷新列表。');
     const limits=key.limits||{};
-    openDialog('编辑密钥',`<form id="key-form" class="form"><p class="muted">密钥 <code>${esc(key.masked_key||'')}</code> 的明文不会再显示。留空模型表示不限；模型目录和倍率按服务端当前可见目录读取。</p><label>名称<input name="name" value="${esc(key.name||'')}" required maxlength="80"></label><label>备注<input name="note" value="${esc(key.note||'')}" maxlength="200"></label><input type="hidden" name="models"><section class="key-model-picker-section"><h3>绑定模型</h3><div data-model-picker></div></section><fieldset><legend>限流</legend><label>每分钟请求数（0 不限）<input name="requests_per_minute" type="number" min="0" max="60000" value="${esc(limits.requests_per_minute??0)}"></label><label>并发上限（0 不限）<input name="max_concurrent" type="number" min="0" max="256" value="${esc(limits.max_concurrent??0)}"></label><label>排队秒数（0 不排队）<input name="queue_timeout_seconds" type="number" min="0" max="30" value="${esc(limits.queue_timeout_seconds??0)}"></label></fieldset><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','取消')}<button type="submit" class="primary">保存并核对</button></div></form>`);
+    openDialog('编辑密钥',`<form id="key-form" class="form"><p class="muted">密钥 <code>${esc(key.masked_key||'')}</code> 的明文不会再显示。留空模型表示不限；模型目录和倍率按服务端当前可见目录读取。</p><label>名称<input name="name" value="${esc(key.name||'')}" required maxlength="80"></label><label>备注<input name="note" value="${esc(key.note||'')}" maxlength="200"></label><input type="hidden" name="models"><section class="key-model-picker-section"><h3>绑定模型</h3><div data-model-picker></div></section><fieldset><legend>有效期</legend>${keyExpiryFields(key)}</fieldset><fieldset><legend>限流</legend><label>每分钟请求数（0 不限）<input name="requests_per_minute" type="number" min="0" max="60000" value="${esc(limits.requests_per_minute??0)}"></label><label>并发上限（0 不限）<input name="max_concurrent" type="number" min="0" max="256" value="${esc(limits.max_concurrent??0)}"></label><label>排队秒数（0 不排队）<input name="queue_timeout_seconds" type="number" min="0" max="30" value="${esc(limits.queue_timeout_seconds??0)}"></label></fieldset><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','取消')}<button type="submit" class="primary">保存并核对</button></div></form>`);
     const form=$('#key-form'),picker=LoomModelPicker.mount(form,{api,esc,selected:key.models||[],providers:state.providers||[]});
+    wireKeyExpiry(form);
     form.onsubmit=e=>{
       e.preventDefault();
       const fields=new FormData(form),body={id:key.id,name:String(fields.get('name')||'').trim(),note:String(fields.get('note')||'').trim(),models:picker.values()};
       const rpm=Number(fields.get('requests_per_minute')||0),conc=Number(fields.get('max_concurrent')||0),queue=Number(fields.get('queue_timeout_seconds')||0);
       body.limits=(rpm||conc||queue)?{requests_per_minute:rpm,max_concurrent:conc,queue_timeout_seconds:queue}:null;
+      // 只把「用户真的改了」的有效期发出去：没动就不带字段，服务端保持原值。
+      const expiry=keyExpiryFromForm(fields,{expires_at:key.expires_at,preset:key.expires_at?expiryToLocalInput(key.expires_at):''});
+      if(expiry.error){const message=$('#form-message',form);message.textContent=expiry.error;message.hidden=false;return;}
+      if(!expiry.unchanged)body.expires_at=expiry.value;
       const generation=state.version;
       mutateKey(key.id,'keys/update',body,async()=>{
         const saved=keyList(await api('keys',{signal:null})).find(k=>k.id===key.id);
@@ -1733,9 +1734,15 @@
     });
   }
   async function keyNewDialog() {
-    openDialog('创建 API 密钥',`<form id="key-form" class="form"><p class="muted">模型绑定使用服务端当前客户端目录及其真实倍率。留空表示不限模型。</p><label>名称<input name="name" required maxlength="80" autofocus></label><label>备注<input name="note" maxlength="200"></label><input type="hidden" name="models"><section class="key-model-picker-section"><h3>绑定模型</h3><div data-model-picker></div></section><fieldset><legend>限流</legend><label>每分钟请求数（0 不限）<input name="requests_per_minute" type="number" min="0" max="60000" value="0"></label><label>并发上限（0 不限）<input name="max_concurrent" type="number" min="0" max="256" value="0"></label><label>排队秒数（0 不排队）<input name="queue_timeout_seconds" type="number" min="0" max="30" value="0"></label></fieldset><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','取消')}<button type="submit" class="primary">创建</button></div></form>`);
+    openDialog('创建 API 密钥',`<form id="key-form" class="form"><p class="muted">模型绑定使用服务端当前客户端目录及其真实倍率。留空表示不限模型。</p><label>名称<input name="name" required maxlength="80" autofocus></label><label>备注<input name="note" maxlength="200"></label><input type="hidden" name="models"><section class="key-model-picker-section"><h3>绑定模型</h3><div data-model-picker></div></section><fieldset><legend>有效期</legend>${keyExpiryFields(null)}</fieldset><fieldset><legend>限流</legend><label>每分钟请求数（0 不限）<input name="requests_per_minute" type="number" min="0" max="60000" value="0"></label><label>并发上限（0 不限）<input name="max_concurrent" type="number" min="0" max="256" value="0"></label><label>排队秒数（0 不排队）<input name="queue_timeout_seconds" type="number" min="0" max="30" value="0"></label></fieldset><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','取消')}<button type="submit" class="primary">创建</button></div></form>`);
     const form=$('#key-form'),picker=LoomModelPicker.mount(form,{api,esc,selected:[],providers:state.providers||[]}),generation=state.version;
-    form.onsubmit=e=>{e.preventDefault();const f=new FormData(form);const body={name:String(f.get('name')||'').trim(),note:String(f.get('note')||'').trim(),models:picker.values()};const rpm=Number(f.get('requests_per_minute')||0),conc=Number(f.get('max_concurrent')||0),queue=Number(f.get('queue_timeout_seconds')||0);if(rpm||conc||queue)body.limits={requests_per_minute:rpm,max_concurrent:conc,queue_timeout_seconds:queue};mutate('key-new','keys',body,async data=>{
+    wireKeyExpiry(form);
+    form.onsubmit=e=>{e.preventDefault();const f=new FormData(form);const body={name:String(f.get('name')||'').trim(),note:String(f.get('note')||'').trim(),models:picker.values()};const rpm=Number(f.get('requests_per_minute')||0),conc=Number(f.get('max_concurrent')||0),queue=Number(f.get('queue_timeout_seconds')||0);if(rpm||conc||queue)body.limits={requests_per_minute:rpm,max_concurrent:conc,queue_timeout_seconds:queue};
+      const expiry=keyExpiryFromForm(f,null);
+      if(expiry.error){const message=$('#form-message',form);message.textContent=expiry.error;message.hidden=false;return;}
+      // 创建时始终显式带上 expires_at（null = 无限制），让服务端语义明确。
+      body.expires_at=expiry.unchanged?null:expiry.value;
+      mutate('key-new','keys',body,async data=>{
         if(typeof data.key!=='string'||!data.key)throw new APIError('request_failed',502,'服务端没有返回完整密钥。');
         // Deliver the one-time result before any readback that could fail or outlive its form.
         const result=document.createElement('section');result.className='panel';result.dataset.keyCreatedResult='1';
@@ -1895,14 +1902,11 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     if(name==='model-group-next' || name==='model-group-prev'){state.modelGroupPage=Math.max(0,state.modelGroupPage+(name==='model-group-next'?1:-1));drawModels();return;}
     if(name==='model-next' || name==='model-prev'){state.modelOffset=Math.max(0,state.modelOffset+(name==='model-next'?8:-8));await loadModels(false);return;}
     if(name==='connection-help'){openDialog('账号接入状态',notice('账号状态来自真实后端。WorkBuddy 支持扫码/短信登录与重新连接；AutoClaw 是纯 HTTP 模型调用，只需导入一次凭证即可，不创建任何会话、不依赖客户端。只有在服务确认需要人工操作时才会发起对应流程。','')+'<p class="muted">登录流程需要真实扫码或验证码时，界面会显示明确步骤；不会在后台静默重试已成功的操作。</p>');return;}
-    if(name==='manual-task'){const t=state.tasks[index];openDialog('所需人工操作',`<h3>${esc(t.name)}</h3><p class="section-gap">${esc(t.description)}</p>${notice('请在对应官方服务完成要求的内容或操作。完成与奖励以服务端核验为准。','warn')}`);return;}
-    if(name==='run-task' || name==='run-all'){confirmRun(name==='run-task'?state.tasks[index]:null);return;}
     if(name==='open-runs'){location.hash='tasks';return;}
     if(name==='task-log'){await openPlanLog(state.planRows?.[Number(element.dataset.planIndex)]);return;}
-    if(name==='manual-plan'){const row=state.planRows?.[Number(element.dataset.planIndex)];const g=row?.groups?.[0];if(g)openDialog('所需人工操作',`<h3>${esc(g.name)}</h3><p class="section-gap">${esc(g.description||'')}</p>${notice('请在对应官方服务完成要求的内容或操作。完成与奖励以服务端核验为准。','warn')}`);return;}
     if(name==='run-plan'){
       const row=state.planRows?.[Number(element.dataset.planIndex)],task=planRunTask(row);
-      if(!task){toast('任务目录本轮不可用，无法确定执行账号；可先刷新。');return;}
+      if(!task){toast('这条计划缺少服务或任务标识，无法确定执行范围。');return;}
       confirmRun(task,element);return;
     }
     if(name==='edit-plan-time'){const row=state.planRows?.[Number(element.dataset.planIndex)];if(row)await openPlanEditor(row.plan);return;}
