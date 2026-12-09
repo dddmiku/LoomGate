@@ -51,33 +51,44 @@ test('the task page never probes upstream catalogs', () => {
   assert.match(paint, /上次执行/, '改为展示引擎记录的上次执行结果');
 });
 
-test('running a plan uses the saved scope or the local enabled accounts', () => {
-  const body = source.slice(source.indexOf('  function planRunTask('), source.indexOf('  // Renders one run exactly like the old detail dialog'));
-  const context = {taskLabel: (p, r, k) => k, Set, Object, Array};
+test('running a plan uses only the scope the plan saved', async () => {
+  const body = source.slice(source.indexOf('  async function planRunTask('), source.indexOf('  // Renders one run exactly like the old detail dialog'));
+  const context = {taskLabel: (p, r, k) => k, Set, Object, Array, URLSearchParams};
   vm.createContext(context);
   vm.runInContext(body + '\nthis.planRunTask = planRunTask;', context);
-  context.state = {taskAccounts: [{id: 'a'}, {id: 'b'}]};
-  const task = context.planRunTask({plan: {provider_id: 'workbuddy', task_key: 'checkin'}});
+  const task = await context.planRunTask({plan: {provider_id: 'workbuddy', task_key: 'checkin', account_ids: ['a', 'b']}});
   assert.deepEqual([...task.account_ids], ['a', 'b']);
   assert.equal(task.key, 'checkin');
-  assert.equal(context.planRunTask({plan: null}), null);
+  assert.equal(await context.planRunTask({plan: null}), null);
 });
 
-test('a saved plan scope wins over the local account list', () => {
-  // 计划自己保存过账号范围时以它为准：本地账号后来新增/停用不能悄悄扩大范围。
-  const body = source.slice(source.indexOf('  function planRunTask('), source.indexOf('  // Renders one run exactly like the old detail dialog'));
-  const context = {taskLabel: (p, r, k) => k, Set, Object, Array};
+test('a plan without a saved scope resolves accounts from the catalog on demand', async () => {
+  // 点「运行」时才解析目录（不是进页面就探测）；只取这条计划覆盖的任务的账号，
+  // manual_only 的任务不参与。解析结果就是这次执行的范围。
+  const body = source.slice(source.indexOf('  async function planRunTask('), source.indexOf('  // Renders one run exactly like the old detail dialog'));
+  const context = {taskLabel: (p, r, k) => k, Set, Object, Array, URLSearchParams,
+    planKeyMatches: (pattern, key) => pattern === key || (pattern.endsWith('/') && String(key || '').startsWith(pattern)),
+    api: async () => ({tasks: [
+      {account_id: 'a', key: 'checkin', manual_only: false},
+      {account_id: 'b', key: 'checkin', manual_only: false},
+      {account_id: 'c', key: 'checkin', manual_only: true},
+      {account_id: 'd', key: 'balance', manual_only: false},
+    ]})};
   vm.createContext(context);
   vm.runInContext(body + '\nthis.planRunTask = planRunTask;', context);
-  context.state = {taskAccounts: [{id: 'other'}]};
-  const saved = context.planRunTask({
-    plan: {provider_id: 'workbuddy', task_key: 'checkin', account_ids: ['pinned']},
-  });
-  assert.deepEqual([...saved.account_ids], ['pinned']);
-  // 本地没有可用账号时范围为空——空不等于全部，confirmRun 会拒绝发起请求。
-  context.state = {taskAccounts: []};
-  const empty = context.planRunTask({plan: {provider_id: 'workbuddy', task_key: 'checkin'}});
-  assert.deepEqual([...empty.account_ids], []);
+  const task = await context.planRunTask({plan: {provider_id: 'workbuddy', task_key: 'checkin'}});
+  assert.deepEqual([...task.account_ids].sort(), ['a', 'b']);
+});
+
+test('an unread catalog never widens a scope-less run to every account', async () => {
+  const body = source.slice(source.indexOf('  async function planRunTask('), source.indexOf('  // Renders one run exactly like the old detail dialog'));
+  const context = {taskLabel: (p, r, k) => k, Set, Object, Array, URLSearchParams,
+    planKeyMatches: (pattern, key) => pattern === key || (pattern.endsWith('/') && String(key || '').startsWith(pattern)),
+    api: async () => { throw Object.assign(new Error('fixture'), {name: 'TypeError'}); }};
+  vm.createContext(context);
+  vm.runInContext(body + '\nthis.planRunTask = planRunTask;', context);
+  const task = await context.planRunTask({plan: {provider_id: 'workbuddy', task_key: 'checkin'}});
+  assert.deepEqual([...task.account_ids], [], '目录读不到时必须返回空范围，而不是全部账号');
 });
 
 // 首页必须回到旧版结构：指标卡 + 账号池/积分两块面板。用户明确否定了

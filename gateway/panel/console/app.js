@@ -813,21 +813,32 @@
   }
 
   // 一条计划「运行」时作用在哪些账号上：
-  //   1. 计划自己保存了账号范围 → 就用它（操作员显式选择过）；
-  //   2. 否则用本服务当前已启用的账号（本地账号库，纯读，不回源探测上游）；
-  //   3. 本地一个可用账号都没有 → 返回空数组。**空绝不等于全部**：
-  //      引擎会把空范围解释成「该服务全部已启用账号」，那正是我们要拒绝的
-  //      「看不见就不知道会动谁」，宁可说明原因也不发起请求。
-  function planRunTask(planRow){
+  //   1. 计划自己保存了账号范围 → 就用它（操作员显式选择过，绝不被目录改写）；
+  //   2. 否则按需解析一次目录里**这条计划覆盖的**任务，取它可见的账号。
+  //      只在点「运行」时发生，不是进页面就探测——任务页本身仍然零上游请求。
+  //   3. 解析不到 → 空数组。空绝不等于全部：引擎会把空范围解释成「该服务
+  //      全部已启用账号」，那正是要拒绝的「看不见就不知道会动谁」。
+  async function planRunTask(planRow){
     if(!planRow)return null;
     const plan=planRow.plan;
     const provider=plan?.provider_id;
     const key=plan?.task_key;
     if(!provider||!key)return null;
-    const planScope=Array.isArray(plan.account_ids)?plan.account_ids.filter(Boolean):[];
-    const localScope=(state.taskAccounts||[]).map(a=>a.id).filter(Boolean);
+    const savedScope=Array.isArray(plan.account_ids)?plan.account_ids.filter(Boolean):[];
     const sequence=Array.isArray(plan.task_sequence)?plan.task_sequence:[];
-    const accountIDs=planScope.length?planScope:localScope;
+    let accountIDs=savedScope;
+    if(!accountIDs.length){
+      try{
+        const data=await api('workbench/catalog?'+new URLSearchParams({provider}));
+        const selectors=sequence.length?sequence:[key];
+        const ids=new Set();
+        for(const t of data.tasks||[]){
+          if(t.manual_only)continue;
+          if(selectors.some(selector=>planKeyMatches(selector,t.key)))ids.add(t.account_id);
+        }
+        accountIDs=[...ids].filter(Boolean);
+      }catch(e){if(e.name==='AbortError')return null;accountIDs=[];}
+    }
     return {provider_id:provider,key,name:taskLabel(provider,'',key),account_ids:accountIDs,...(sequence.length?{task_sequence:[...sequence]}:{})};
   }
   // Renders one run exactly like the old detail dialog: a run picker at the top
@@ -865,9 +876,10 @@
     const scope=explicit;
     const req={provider_id:task?.provider_id || state.taskProvider,task_key:task?.key || '*',account_ids:scope};
     if(Array.isArray(task?.task_sequence)&&task.task_sequence.length)req.task_sequence=[...task.task_sequence];
-    // 空范围不发起请求：本地没有可用账号时，引擎会把空数组解释成「该服务全部
-    // 已启用账号」。看不见就不猜，宁可拒绝并说明原因，也不扩大执行范围。
-    if(!scope.length){toast('当前服务没有已启用账号，无法确定执行范围；请先在「账号」页接入并启用账号。');return;}
+    // 空范围不发起请求：计划没有保存账号范围时，引擎会把空数组解释成「该服务
+    // 全部已启用账号」。那等于把一次看不见的执行放大到整个账号池——宁可拒绝，
+    // 让操作员先去「定时」里把范围显式设好。
+    if(!scope.length){toast('这条计划还没有设置执行账号范围。请点「定时」把账号范围设好后再运行，避免把范围放大到全部账号。');return;}
     if(sessionStorage.getItem('loomgate.unconfirmedRun')) {toast('上次执行请求结果未确认。请到任务列表核对后继续，避免重复操作。');location.hash='tasks';return;}
     openDialog('确认执行范围',`<form id="run-form" class="form"><p>${esc(task?.name || '当前范围内的全部任务')}</p><div class="notice">服务：${esc(providerName(req.provider_id))}<br>账号：${esc(scope.join('、'))}<br>执行可能产生上游操作。需要人工的任务会保留待处理状态，奖励以服务端复核为准。</div><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','返回')}<button type="submit" class="primary">确认执行</button></div></form>`);
     const form=$('#run-form');
@@ -1908,7 +1920,12 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     if(name==='open-runs'){location.hash='tasks';return;}
     if(name==='task-log'){await openPlanLog(state.planRows?.[Number(element.dataset.planIndex)]);return;}
     if(name==='run-plan'){
-      const row=state.planRows?.[Number(element.dataset.planIndex)],task=planRunTask(row);
+      const row=state.planRows?.[Number(element.dataset.planIndex)];
+      if(element.dataset.accepted==='true')return;
+      // 计划没存账号范围时才按需解析一次目录；解析期间禁用按钮，避免连点。
+      element.disabled=true;
+      let task=null;
+      try{task=await planRunTask(row);}finally{element.disabled=false;}
       if(!task){toast('这条计划缺少服务或任务标识，无法确定执行范围。');return;}
       confirmRun(task,element);return;
     }

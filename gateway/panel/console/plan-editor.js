@@ -22,7 +22,7 @@ window.LoomPlanEditor = (() => {
     const fixedWork=true,firstStep=1;
     let step=firstStep,loadID=0,loaded=fixedWork,saving=false,keys=new Map(),times=draft.hours.map(h=>String(h).padStart(2,'0')+':'+String(draft.minute).padStart(2,'0'));
     const progress=fixedWork?'':`<span data-plan-progress="0" aria-current="step">选择工作</span><span data-plan-progress="1">安排时间</span><span data-plan-progress="2">确认计划</span>`;
-    ui.openDialog(existing?'编辑执行计划':task?'为任务安排计划':'新建执行计划',`<form id="schedule-form" novalidate><div class="plan-progress" aria-label="编辑步骤">${progress}</div><section class="plan-step" data-plan-step="0" ${firstStep===1?'hidden':''}><h3 tabindex="-1">安排什么工作？</h3><p>选择一项工作，再决定由哪些账号执行。</p><label>服务<select id="plan-provider">${options(providers.map(p=>[p.id,p.name]),draft.provider_id)}</select></label><label>任务<select id="plan-task" disabled><option value="">正在发现任务…</option></select></label><div class="account-summary">执行账号，至少选择一个</div><div id="plan-accounts" class="account-checks">正在读取账号…</div></section><section class="plan-step" data-plan-step="1" ${firstStep===0?'hidden':''}><h3 tabindex="-1">什么时候执行？</h3><p>${task?`为「${esc(task.name||task.key)}」安排时间；任务和账号范围已从任务中心带入。`:existing?.task_key?'调整原计划的执行时间；任务和账号范围保持不变。':'添加每天运行的时间。任务自身的每日或一次性规则仍然生效。'}</p><div id="plan-times" class="time-list"></div><details class="plan-advanced"><summary>时区与重复规则</summary><div><fieldset><legend>执行星期（全不选表示每天）</legend>${[1,2,3,4,5,6,0].map(d=>`<label class="check"><input type="checkbox" name="plan-weekday" value="${d}" ${(draft.weekdays||[]).includes(d)?'checked':''}>周${'日一二三四五六'[d]}</label>`).join('')}</fieldset><label>时区<input id="plan-timezone" value="${esc(draft.timezone)}" list="timezones" required><datalist id="timezones"><option>Asia/Shanghai</option><option>UTC</option><option>America/New_York</option><option>Europe/London</option></datalist></label><label class="check"><input id="plan-daily" type="checkbox" ${draft.once_per_day?'checked':''}>同一计划每天最多执行一次</label></div></details><p id="plan-zone-summary" class="small muted"></p><label class="check"><input id="plan-enabled-quick" type="checkbox" ${draft.enabled?'checked':''}>保存后启用</label><p class="detail-note">未启用的计划只保存，不会派发任务。启用计划仍受任务自身规则约束。</p></section><section class="plan-step" data-plan-step="2" hidden><h3 tabindex="-1">确认这项计划</h3><p>核对时间与范围，保存后会从服务端重新读取确认。</p><div id="plan-review"></div><label class="check"><input id="plan-enabled" type="checkbox" ${draft.enabled?'checked':''}>保存后启用</label><p class="detail-note">未启用的计划只保存，不会派发任务。启用计划仍受任务自身规则约束。</p></section><p id="form-message" class="notice error" role="alert" hidden></p><div class="plan-footer"><button id="plan-back" class="quiet" type="button">取消</button><div class="actions"><button id="plan-next" class="primary" type="button" ${fixedWork?'hidden':''} disabled>继续</button><button id="plan-save" class="primary" type="submit" ${fixedWork?'':'hidden'}>保存计划</button></div></div></form>`);
+    ui.openDialog(existing?'编辑执行计划':task?'为任务安排计划':'新建执行计划',`<form id="schedule-form" novalidate><div class="plan-progress" aria-label="编辑步骤">${progress}</div><section class="plan-step" data-plan-step="0" ${firstStep===1?'hidden':''}><h3 tabindex="-1">安排什么工作？</h3><p>选择一项工作，再决定由哪些账号执行。</p><label>服务<select id="plan-provider">${options(providers.map(p=>[p.id,p.name]),draft.provider_id)}</select></label><label>任务<select id="plan-task" disabled><option value="">正在发现任务…</option></select></label><div class="account-summary">执行账号，至少选择一个</div><div id="plan-accounts" class="account-checks">正在读取账号…</div></section><section class="plan-step" data-plan-step="1" ${firstStep===0?'hidden':''}><h3 tabindex="-1">什么时候执行？</h3><p>${task?`为「${esc(task.name||task.key)}」安排时间；任务和账号范围已从任务中心带入。`:existing?.task_key?'调整原计划的执行时间；任务和账号范围保持不变。':'添加每天运行的时间。任务自身的每日或一次性规则仍然生效。'}</p><div class="account-summary">执行账号，至少选择一个</div><div id="plan-accounts" class="account-checks">正在读取账号…</div><div id="plan-times" class="time-list"></div><details class="plan-advanced"><summary>时区与重复规则</summary><div><fieldset><legend>执行星期（全不选表示每天）</legend>${[1,2,3,4,5,6,0].map(d=>`<label class="check"><input type="checkbox" name="plan-weekday" value="${d}" ${(draft.weekdays||[]).includes(d)?'checked':''}>周${'日一二三四五六'[d]}</label>`).join('')}</fieldset><label>时区<input id="plan-timezone" value="${esc(draft.timezone)}" list="timezones" required><datalist id="timezones"><option>Asia/Shanghai</option><option>UTC</option><option>America/New_York</option><option>Europe/London</option></datalist></label><label class="check"><input id="plan-daily" type="checkbox" ${draft.once_per_day?'checked':''}>同一计划每天最多执行一次</label></div></details><p id="plan-zone-summary" class="small muted"></p><label class="check"><input id="plan-enabled-quick" type="checkbox" ${draft.enabled?'checked':''}>保存后启用</label><p class="detail-note">未启用的计划只保存，不会派发任务。启用计划仍受任务自身规则约束。</p></section><section class="plan-step" data-plan-step="2" hidden><h3 tabindex="-1">确认这项计划</h3><p>核对时间与范围，保存后会从服务端重新读取确认。</p><div id="plan-review"></div><label class="check"><input id="plan-enabled" type="checkbox" ${draft.enabled?'checked':''}>保存后启用</label><p class="detail-note">未启用的计划只保存，不会派发任务。启用计划仍受任务自身规则约束。</p></section><p id="form-message" class="notice error" role="alert" hidden></p><div class="plan-footer"><button id="plan-back" class="quiet" type="button">取消</button><div class="actions"><button id="plan-next" class="primary" type="button" ${fixedWork?'hidden':''} disabled>继续</button><button id="plan-save" class="primary" type="submit" ${fixedWork?'':'hidden'}>保存计划</button></div></div></form>`);
     const form=document.getElementById('schedule-form'),dialog=document.getElementById('dialog');
     dialog.classList.add('plan-dialog');
     const $=selector=>form.querySelector(selector),alive=()=>form.isConnected&&dialog.open;
@@ -35,7 +35,14 @@ window.LoomPlanEditor = (() => {
       form.querySelectorAll('[data-remove-time]').forEach(button=>button.onclick=()=>{times=readTimes();times.splice(Number(button.dataset.removeTime),1);paintTimes();$('#plan-add-time').focus();});
     }
     function readWork(){
-      if(fixedWork)return Boolean(draft.provider_id&&draft.task_key);
+      if(fixedWork){
+        // 任务已由入口带入，但账号范围仍要由操作员确认：计划没存范围时
+        // 引擎会把空数组当成「该服务全部已启用账号」，一次看不见的执行会
+        // 被放大到整个账号池。所以这一步只校验范围，不校验任务。
+        const ids=[...form.querySelectorAll('input[name=plan-account]:checked')].map(i=>i.value);
+        if(!ids.length){error('请至少选择一个执行账号。计划没有账号范围时不会派发，也不会退化成全部账号。');return false;}
+        draft.account_ids=ids;return true;
+      }
       if(!loaded){error('任务目录尚未读取完成，请稍后重试。');return false;}
       const ids=[...form.querySelectorAll('input[name=plan-account]:checked')].map(i=>i.value),key=$('#plan-task').value;
       if(!keys.has(key)||!ids.length){error('请选择有效任务，并至少选择一个账号。');return false;}
@@ -67,7 +74,18 @@ window.LoomPlanEditor = (() => {
       form.querySelector(`[data-plan-step="${step}"] h3`).focus({preventScroll:true});
     }
     async function load(){
-      if(fixedWork){const selected=task?.name||task?.key||existing?.task_key||draft.task_key;keys.set(draft.task_key,selected);paintStep();return;}
+      if(fixedWork){
+        // 任务由入口带入，但账号列表必须来自本地账号库——任务页已不再回源
+        // 探测上游目录，这里也不能依赖 catalog。已停用的账号仍列出（标注），
+        // 这样历史上存过范围、后来停用某号的计划不会在编辑时被无声改小。
+        const selected=task?.name||task?.key||existing?.task_key||draft.task_key;keys.set(draft.task_key,selected);
+        try{
+          const accounts=await ui.accountsFor(draft.provider_id);
+          if(!alive())return;
+          $('#plan-accounts').innerHTML=accounts.filter(a=>a.enabled||draft.account_ids.includes(a.id)).map(a=>`<label class="check"><input type="checkbox" name="plan-account" value="${esc(a.id)}" ${draft.account_ids.includes(a.id)?'checked':''}>${esc(a.id)}${a.enabled?'':'（已停用）'}</label>`).join('')||'<p class="small muted">没有可选账号，请先连接账号。</p>';
+        }catch(e){if(e.name!=='AbortError'&&alive())$('#plan-accounts').innerHTML='<p class="small muted">账号列表读取失败，请关闭后重试。</p>';}
+        paintStep();return;
+      }
       const id=++loadID,provider=$('#plan-provider').value;loaded=false;$('#plan-next').disabled=true;$('#plan-task').disabled=true;
       clearError();
       try{
