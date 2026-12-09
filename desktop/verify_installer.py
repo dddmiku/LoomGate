@@ -85,10 +85,10 @@ def run(installer,root,out):
     assert not plan['enabled'] or plan['task_key']=='balance'
    report['empty_workspace_contract']={'schedules':len(work['schedules']),'enabled_readonly_schedules':sum(plan['enabled'] for plan in work['schedules']),'bound_accounts':0,'vault_accounts':0,'legacy_accounts':0,'runs':0,'inference_requests':0}
    report['checks'].append('empty_accounts_allow_shipped_readonly_plans_without_execution')
-   with page.expect_response('**/admin/api/workbench/catalog?*') as catalog_response:
-    page.locator('#navigation a[href="#tasks"]').click()
-   assert catalog_response.value.status==200
-   catalog=catalog_response.value.json();assert catalog['tasks']==[] and catalog['issues']==[]
+   page.locator('#navigation a[href="#tasks"]').click()
+   # 任务页不再回源探测上游目录（2026-12-09 用户要求）：没有 catalog 请求可等，
+   # 改为直接断言表格按随包计划渲染完成。空工作区下目录本来就是空的，这条
+   # 断言真正要守的是「13 条计划照常可见、页面不卡在加载态」。
    page.wait_for_function("location.hash==='#tasks'&&document.querySelector('#task-list:not(.loading)')&&document.querySelectorAll('#task-list [data-plan-row]').length===13&&!document.querySelector('#task-list').textContent.includes('正在读取账号状态')&&document.querySelector('#view').dataset.loadState==='ready'")
    assert page.locator('#navigation a[href="#tasks"]').get_attribute('aria-current')=='page'
    assert page.locator('#task-list [data-plan-row]').count()==13
