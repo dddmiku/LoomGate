@@ -62,10 +62,12 @@ func newCheckinRealmModule(a *Accounts, r checkinRealm) (Module, error) {
 	}, nil
 }
 
-// 国内签到沿用历史计划 ID，保证既有工作区的开关与时间原样保留；
-// 国际签到是新增计划，随包默认暂停。
+// 国内签到沿用历史计划 ID，保证既有工作区的开关与时间原样保留。
+// 国际签到是新增计划，默认暂停：国际站目前经常没有签到活动（官方直接回
+// active=false / 10001「签到活动未开始或已过期」），默认启用只会天天记一条
+// 「不可用」。需要时由操作员自己打开。
 var checkinPlan = &DefaultPlan{ID: "legacy-checkin", TaskKey: "checkin", Hours: []int{9, 21}, LegacyEnabled: boolValue(true)}
-var checkinGlobalPlan = &DefaultPlan{ID: "legacy-checkin-global", TaskKey: "checkin-global", Hours: []int{9, 21}, LegacyEnabled: boolValue(true)}
+var checkinGlobalPlan = &DefaultPlan{ID: "legacy-checkin-global", TaskKey: "checkin-global", Hours: []int{9, 21}, StartEnabled: false}
 
 type checkinModule struct {
 	moduleBase
@@ -101,14 +103,16 @@ func (m *checkinModule) Inspect(ctx context.Context, a *auth.Auth, t taskengine.
 	} else if phase == "ready" {
 		taskProgress(ctx, "官方签到可用，未重复提交。")
 	} else {
-		taskProgress(ctx, "官方签到当前不可用，未提交。")
+		// active=false 是常态而不是故障：国际站经常整站没有签到活动。
+		// 说清「官方没有活动」比「签到不可用」有用——后者看起来像我们挂了。
+		taskProgress(ctx, "官方当前没有可参与的签到活动。")
 	}
-	// done 在统计里算「无需操作」，但文案必须说清楚是「已签到」——「跳过」
-	// 会被读成「没做」或「漏了」，而实际是今天已经签过了。
+	// done 在统计里算「成功」（目标状态已达成），文案必须说清是「已签到」——
+	// 「跳过」会被读成「没做」或「漏了」，而实际是今天已经签过了。
 	return taskengine.Observation{Phase: phase, Summary: map[string]string{
 		"done":    "今日已签到，无需重复提交。",
 		"ready":   "官方签到可用。",
-		"blocked": "官方签到当前不可用。",
+		"blocked": "官方当前没有可参与的签到活动。",
 	}[phase]}, nil
 }
 
