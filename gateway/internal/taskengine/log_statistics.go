@@ -15,6 +15,9 @@ type TaskLogStatistics struct {
 	Failed           int                `json:"failed"`
 	Manual           int                `json:"manual"`
 	Uncertain        int                `json:"uncertain"`
+	// UncertainAccounts 是结果未知的账号 ID（按首次出现顺序去重）。
+	// 日志要能直接回答「是哪个号」，而不是只给一个计数。
+	UncertainAccounts []string          `json:"uncertain_accounts,omitempty"`
 	Skipped          int                `json:"skipped"`
 	Canceled         int                `json:"canceled"`
 	Running          int                `json:"running"`
@@ -137,7 +140,15 @@ func taskLogStatisticsWithPending(r Run, pending map[string]logAccountKind) Task
 		mark(account, kind)
 	}
 	stats := TaskLogStatistics{ScopeKnown: len(r.AccountIDs) > 0, UpstreamCodes: []TaskLogCodeCount{}}
-	for _, account := range accounts {
+	// 账号按 ID 排序遍历：map 迭代顺序随机，日志里的账号列表必须稳定可复现，
+	// 否则同一份记录每次打开顺序都不一样（用户核对时容易看漏）。
+	accountIDs := make([]string, 0, len(accounts))
+	for id := range accounts {
+		accountIDs = append(accountIDs, id)
+	}
+	sort.Strings(accountIDs)
+	for _, accountID := range accountIDs {
+		account := accounts[accountID]
 		if !account.hasKind {
 			account.kind = logUnclassified
 			if r.Status == StatusRunning || r.Status == StatusQueued {
@@ -156,6 +167,7 @@ func taskLogStatisticsWithPending(r Run, pending map[string]logAccountKind) Task
 			stats.Manual++
 		case logUncertain:
 			stats.Uncertain++
+			stats.UncertainAccounts = append(stats.UncertainAccounts, accountID)
 		case logSkipped:
 			stats.Skipped++
 		case logCanceled:
@@ -247,7 +259,11 @@ func (s TaskLogStatistics) lines() []string {
 		lines = append(lines, reason)
 	}
 	if s.Uncertain > 0 {
-		lines = append(lines, "结果未知表示提交后没有拿到确定的官方回执：既不能算成功，也不该直接重试。请核对官方状态后再决定。")
+		// 2026-12-10：原来只有一句抽象的「结果未知表示提交后没有拿到确定的官方回执」，
+		// 用户看完仍然不知道「是哪个号」。现在把账号点名列出来，并把下一步说清楚。
+		line := "以下账号的提交没有拿到官方确定回执，需要你打开官方 App 核对一次：" + strings.Join(s.UncertainAccounts, "、")
+		lines = append(lines, line)
+		lines = append(lines, "核对方法：看官方页面今天是否已完成。已完成就不用再跑；没完成可以手动再运行一次这个任务（引擎不会自动重试，避免重复提交）。")
 	}
 	if s.Unclassified > 0 {
 		lines = append(lines, "部分记录缺少逐项最终结果，未从步骤成功或日志文字反推账号成功。")

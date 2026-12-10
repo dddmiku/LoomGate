@@ -154,6 +154,25 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("upstream %s (http %d): %s", e.Kind, e.Status, e.Msg)
 }
 
+// TaskFailure 把上游错误类别映射成任务引擎认识的稳定代码。
+//
+// 没有它的时候，所有上游错误在任务日志里都落到 default 分支，显示
+// 「操作未完成；原始错误详情未保存」——操作员看不出是限流、余额不足还是
+// 服务端故障，也就不知道该等一会儿、充钱还是重登。原始报文仍然不落盘
+// （可能带 token/链接），只暴露这个可行动的类别。
+func (e *Error) TaskFailure() (string, *int) {
+	switch e.Kind {
+	case ErrHardCredit:
+		return "operation_not_eligible", nil
+	case ErrSoftRate:
+		return "provider_busy", nil
+	case ErrSessionDead:
+		return "authentication_required", nil
+	default:
+		return "", nil
+	}
+}
+
 // hardRule 余额不足关键词（大小写不敏感 + 中文原文双通道）。
 var hardRule = errorRule{kind: ErrHardCredit, mode: matchFold, patterns: []string{
 	"insufficient credit", "no credit", "credit exhausted", "credits exhausted", "out of credit",

@@ -723,7 +723,9 @@ func safeErrorSummary(code string) string {
 	case "task_canceled":
 		return "任务已取消。"
 	default:
-		return "操作未完成；原始错误详情未保存。"
+		// 原始上游错误不落盘（可能带 token/链接/内部标识），但至少要给操作员
+		// 一个可行动的类别，否则「原始错误详情未保存」等于什么都没说。
+		return "操作未完成；上游没有返回可识别的结果，请查看任务日志里的步骤明细，必要时手动重跑。"
 	}
 }
 

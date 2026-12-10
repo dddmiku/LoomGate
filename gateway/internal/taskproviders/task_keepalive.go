@@ -72,10 +72,30 @@ type refreshRecord struct {
 	After     string           `json:"after"`
 	Update    auth.TokenUpdate `json:"update"`
 	Verified  bool             `json:"verified"`
+	// UpdatedAt 是记录最后一次写入的 Unix 秒。用来给「接受响应一直没核验」
+	// 加一个自愈窗口：没有它，一条卡住的 accepted 记录会让该账号永久 blocked
+	// （签到前的凭据预检直接拒绝执行，用户只看到「历史续期结果尚未核验」，
+	// 却没有任何办法推进）。2026-12-10 生产实测账号 07936b1e 就是这个状态。
+	UpdatedAt int64 `json:"updated_at,omitempty"`
 }
+
+// refreshRecordStaleAfter 是「接受响应等待核验」的最长保留时间。超过之后
+// 认为那次尝试已经无法核对（进程重启、任务批次换过），允许重新发起刷新，
+// 否则账号会一直卡在 blocked。
+const refreshRecordStaleAfter = 2 * time.Hour
 
 func refreshRecordID(provider, id string) string {
 	return fmt.Sprintf("refresh-%x", sha256.Sum256([]byte(provider+"\x00"+id)))
+}
+
+// refreshRecordExpired 报告一条「等待核验」的续期记录是否已经超过自愈窗口。
+// UpdatedAt 缺失（旧记录）按已过期处理：那种记录本来就没有可核对的时间锚点，
+// 继续卡着只会让账号永久不可用。
+func refreshRecordExpired(record refreshRecord) bool {
+	if record.UpdatedAt <= 0 {
+		return true
+	}
+	return time.Since(time.Unix(record.UpdatedAt, 0)) >= refreshRecordStaleAfter
 }
 
 func (m *keepaliveModule) load(a *auth.Auth) (refreshRecord, uint64, error) {
@@ -147,6 +167,8 @@ func refreshDigest(value string) bool {
 }
 
 func (m *keepaliveModule) save(record refreshRecord, revision uint64) (uint64, error) {
+	// 每次落盘都盖时间戳：自愈窗口靠它判断「这条等待核验的记录放了多久」。
+	record.UpdatedAt = time.Now().Unix()
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return 0, errors.New("refresh_store_invalid")
@@ -224,6 +246,14 @@ func (m *keepaliveModule) inspect(ctx context.Context, a *auth.Auth, t taskengin
 		return observation("pending", "本次续期缺少匹配的接受响应，历史成功不能确认本次结果。"), nil
 	}
 	if record.Before != "" && !record.Verified && record.State != "rejected" {
+		// 2026-12-10：一条 accepted 但始终没被核验的记录会把账号永久卡死——
+		// 预检每次 blocked，签到永远不执行，用户完全无法推进。加了自愈窗口：
+		// 超过 refreshRecordStaleAfter 就当作「那次尝试已经无法核对」，允许重来。
+		// 之所以敢这样：刷新是幂等的（用同一 refresh token 再换一次），
+		// 而继续 blocked 等于账号永久不可用。
+		if record.State == "accepted" && refreshRecordExpired(record) {
+			return observation("ready", "上次续期响应已超时未核验，按可重试处理。"), nil
+		}
 		return observation("blocked", "前次续期尚未确认，需先恢复或核验，不能再次刷新。"), nil
 	}
 	if t.PeriodKey != a.CredentialRevision() {

@@ -48,7 +48,7 @@
     return legacy[key]||key;
   }
   const routes = {overview:['','工作台','先处理需要关注的事项。'], providers:['CONNECTIONS','服务接入','按服务查看已接入账号与真实可用能力。'], accounts:['IDENTITIES','账号','集中查看启用状态、积分与最近模型活动。'], tasks:['AUTOMATION','任务','按分区查看任务、定时与运行状态。'], runs:['ACTIVITY','执行记录','查看每次派发、执行与服务端复核的结果。'], usage:['OBSERVABILITY','用量','查看网关累计请求与上游报告的用量。'], logs:['REQUEST HISTORY','请求记录','按请求查看模型、状态和耗时，不展示消息内容。'], keys:['API KEYS','API 密钥','用于调用模型接口的密钥；与面板登录账号无关。'], migration:['MIGRATION','迁移','只读核对迁移标记与工具状态；导入需离线确认。'], settings:['PREFERENCES','工作区设置','管理显示偏好、会话与迁移准备。']};
-  const labels = {ready:'目录已同步',stale:'旧缓存',unavailable:'暂不可用',disabled:'已停用',queued:'等待执行',running:'执行中',succeeded:'已核验完成',failed:'失败',canceled:'已取消',uncertain:'待复核',skipped:'已跳过',manual_action:'需要人工',discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
+  const labels = {ready:'目录已同步',stale:'旧缓存',unavailable:'暂不可用',disabled:'已停用',queued:'等待执行',running:'执行中',succeeded:'已核验完成',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过',manual_action:'需要人工',discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
   const errorLabels = {login_required:'登录已失效，请在对应服务重新登录。',doubao_no_account:'尚未添加豆包账号，请导入 Cookie。',doubao_session_invalid:'豆包 Cookie 无效或已过期，请重新导入。',doubao_empty_answer:'上游返回了空回答，请重试。',access_token_expired:'访问令牌已过期，请重新导入 AutoClaw 凭证。',autoclaw_no_account:'尚未添加 AutoClaw 账号。',autoclaw_session_invalid:'AutoClaw 凭证无效，请重新导入。',autoclaw_empty_answer:'上游返回了空回答，请重试。',accounts_unavailable:'账号存储读取失败，请检查服务状态。',catalog_timeout:'目录读取超时，请稍后重试。',migration_timeout:'迁移预检超时：旧工作区可能过大或磁盘较慢，未写入任何文件；可改为在命令行离线执行预检。',catalog_failed:'目录读取失败，请稍后重试。',catalog_unavailable:'上游目录暂不可用。',account_not_found:'账号已不存在，请刷新账号列表。',schedule_not_saved:'计划未保存，请检查时间、时区和任务范围。',run_rejected:'执行请求未被接受，可能已有任务正在运行。',authentication_busy:'该服务还有一个登录窗口未结束，请先完成或取消它，再添加下一个账号。',authentication_request_invalid:'登录请求无效，请重新选择服务与登录方式。',authentication_not_found:'该登录流程已不存在，请重新发起。',authentication_storage_unavailable:'登录状态存储不可用，请检查服务状态。',operation_unconfirmed:'操作结果未确认，请核验官方界面后取消或重新接入。',account_save_failed:'账号保存失败，请检查服务状态。',provider_vault_unavailable:'账号库不可用，登录结果未能保存。',unauthorized:'管理会话已过期，请重新登录。'};
   Object.assign(errorLabels,{desktop_cleanup_uncertain:'客户端清理状态未确认，请检查官方客户端后再试。',desktop_ownership_lost:'本次连接的归属已变化，请重新连接官方客户端。',desktop_submission_uncertain:'请求可能已提交，请先核对官方服务状态，避免重复提交。',composer_not_empty:'官方客户端有未发送内容，请先保留或处理草稿。',desktop_model_unavailable:'当前账号的实时目录中没有此模型，请刷新目录。',desktop_native_tools_unsupported:'该请求需要官方任务运行时，但当前选择或任务上下文不匹配，未发送。',provider_output_budget_unsupported:'官方签名请求没有可兑现的输出 token 上限，本次未发送。',provider_system_instructions_unsupported:'官方签名构造器没有可验证的系统指令字段，本次未发送。'});
   const badge = (value, text) => `<span class="badge ${['failed','unavailable','uncertain'].includes(value)?'bad':['stale','manual_action'].includes(value)?'warn':['disabled','skipped','canceled'].includes(value)?'neutral':''}" data-status="${esc(value)}">${esc(text || labels[value] || value)}</span>`;
@@ -604,7 +604,7 @@
   // 不需要任何上游请求，因此永远有确定答案（要么有一条记录，要么明说没有）。
   // 状态词单独一套：labels 是给「目录/连接」用的（succeeded 读作「已核验完成」），
   // 放在执行记录里会被读成「核验了什么」，这里按运行语义重新措辞。
-  const runStatusText={queued:'排队中',running:'执行中',succeeded:'成功',failed:'失败',canceled:'已取消',uncertain:'待复核',skipped:'已跳过'};
+  const runStatusText={queued:'排队中',running:'执行中',succeeded:'成功',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过'};
   function planLastRunCell(plan){
     const run=planLatestRun(plan);
     if(!run)return '<span class="small muted">尚未执行</span>';
@@ -644,7 +644,7 @@
         const disabled=!plan.enabled;
         rows.push(`<tr data-plan-row="${esc(plan.id)}" data-task="${esc(plan.task_key)}" class="${disabled?'plan-paused':''}">
           <td class="log-expander" data-label=""><button type="button" data-action="task-log" data-plan-index="${idx}" aria-expanded="false" aria-label="展开最近执行日志">▸</button></td>
-          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span>${pending?' · 上次结果未确认':''}</p></td>
+          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span>${pending?' · 已提交，等官方回执':''}</p></td>
           <td data-label="上次执行">${planLastRunCell(plan)}</td>
           <td data-label="定时" data-plan-timing><strong>${esc(scheduleText(plan))}</strong><p class="small muted">${esc(plan.timezone||'')}</p></td>
           <td data-label="状态"><button type="button" class="switch ${plan.enabled?'on':''}" role="switch" aria-checked="${plan.enabled?'true':'false'}" aria-label="${esc(name)}定时${plan.enabled?'已启用':'已暂停'}" data-action="toggle-schedule" data-index="${state.schedules.indexOf(plan)}" data-lock><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-text">${plan.enabled?'已启用':'已暂停'}</span></button></td>
@@ -776,22 +776,20 @@
     // 全部已启用账号」。那等于把一次看不见的执行放大到整个账号池——宁可拒绝，
     // 让操作员先去「定时」里把范围显式设好。
     if(!scope.length){toast('这条计划还没有设置执行账号范围。请点「定时」把账号范围设好后再运行，避免把范围放大到全部账号。');return;}
+    // 2026-12-10：去掉「确认执行范围」弹窗。点运行就是运行——范围已经由计划的
+    // 账号选择明确表达，再弹一次只增加点击。真正需要保护的是「范围被放大」，
+    // 那条已在上面拦掉。执行结果仍然可追溯（日志 + 执行详情）。
     if(sessionStorage.getItem('loomgate.unconfirmedRun')) {toast('上次执行请求结果未确认。请到任务列表核对后继续，避免重复操作。');location.hash='tasks';return;}
-    openDialog('确认执行范围',`<form id="run-form" class="form"><p>${esc(task?.name || '当前范围内的全部任务')}</p><div class="notice">服务：${esc(providerName(req.provider_id))}<br>账号：${esc(scope.join('、'))}<br>执行可能产生上游操作。需要人工的任务会保留待处理状态，奖励以服务端复核为准。</div><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','返回')}<button type="submit" class="primary">确认执行</button></div></form>`);
-    const form=$('#run-form');
-    form.onsubmit=e=>{
-      e.preventDefault();if(state.pending.has('run'))return;
-      sessionStorage.setItem('loomgate.unconfirmedRun','1');
-      mutate('run','workbench/run',req,async data=>{
-        if(!data.run?.id)throw new APIError('request_failed',502);
-        sessionStorage.removeItem('loomgate.unconfirmedRun');
-        state.runs=[data.run,...(state.runs||[]).filter(run=>run.id!==data.run.id)];
-        if(sourceControl){sourceControl.dataset.accepted='true';sourceControl.setAttribute('aria-label','已进入执行队列');sourceControl.textContent='已排队';}
-        if(form.isConnected&&$('#dialog').open)closeDialog();
-        paintTaskGuard();
-        toast('已进入执行队列，进度可在对应任务的「日志」中查看。');
-      },sourceControl);
-    };
+    if(state.pending.has('run'))return;
+    sessionStorage.setItem('loomgate.unconfirmedRun','1');
+    mutate('run','workbench/run',req,async data=>{
+      if(!data.run?.id)throw new APIError('request_failed',502);
+      sessionStorage.removeItem('loomgate.unconfirmedRun');
+      state.runs=[data.run,...(state.runs||[]).filter(run=>run.id!==data.run.id)];
+      if(sourceControl){sourceControl.dataset.accepted='true';sourceControl.setAttribute('aria-label','已进入执行队列');sourceControl.textContent='已排队';}
+      paintTaskGuard();
+      toast('已进入执行队列，进度可在对应任务的「日志」中查看。');
+    },sourceControl);
   }
 
   async function openPlanEditor(plan){

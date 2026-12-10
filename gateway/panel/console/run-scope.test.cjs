@@ -1,6 +1,8 @@
 'use strict';
 // 合成测试：confirmRun 的账号范围不得被放大。组级执行（account_ids 数组）必须
-// 严格使用列出的账号；单条任务用 account_id；无范围时直接取消，不开确认框。
+// 严格使用列出的账号；单条任务用 account_id；无范围时直接取消。
+// 2026-12-10：运行不再弹确认框——点运行就是运行。范围由计划的账号选择明确表达，
+// 真正要防的「范围被放大」在空范围分支拦掉。
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const fs = require('node:fs');
@@ -11,7 +13,7 @@ function drive(task) {
   const captured = {req: null, opened: false, toast: null, submitted: false};
   const context = {
     state: {taskAccount: 'scope-account-default', taskProvider: 'workbuddy', pending: new Set()},
-    sessionStorage: {getItem: () => null, setItem() {}},
+    sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}},
     toast: (m) => { captured.toast = m; },
     esc: (x) => String(x ?? ''),
     providerName: (x) => x,
@@ -26,12 +28,11 @@ function drive(task) {
   vm.createContext(context);
   vm.runInContext(code + '\nthis.confirmRun = confirmRun;', context);
   context.confirmRun(task);
-  if (captured.submit) { captured.submitted = true; captured.submit({preventDefault() {}}); }
   return captured;
 }
 test('group execution keeps exactly the listed accounts', () => {
   const r = drive({provider_id: 'workbuddy', key: 'balance', account_ids: ['a-fixture', 'b-fixture']});
-  assert.ok(r.opened, 'confirmation dialog should open for a valid group');
+  assert.equal(r.opened, false, '运行不应再弹确认框');
   assert.deepEqual([...r.req.account_ids], ['a-fixture', 'b-fixture']);
   assert.equal(r.req.task_key, 'balance');
 });
