@@ -536,9 +536,8 @@ def sequence_plan_run_preserves_selector_and_scope(browser, base, default_scope=
         row = f.page.locator('[data-plan-row=fixture-plan-sequence]')
         row.wait_for()
         row.locator('[data-action=run-plan]').click()
-        f.page.locator('#run-form').wait_for()
-        assert 'fixture-workbuddy' in f.page.locator('#run-form').inner_text(), 'confirmation hid the accounts resolved from the current catalog'
-        f.page.locator('#run-form button[type=submit]').click()
+        # 2026-12-10：运行不再弹确认框——点运行就是运行。范围由计划的账号选择
+        # 明确表达，空范围放大的拦截仍在 confirmRun 里。这里直接等请求发出。
         for _ in range(100):
             if f.run_bodies:
                 break
