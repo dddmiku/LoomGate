@@ -44,3 +44,21 @@ test('the credits page groups by realm and sorts by urgency', () => {
   // 只铺确有余额的档位列：全铺出来是一堵灰墙，有数字的那格反而被淹没。
   assert.match(block, /EXPIRY_BUCKETS\.filter\(b => \(total\[b\.key\] \|\| 0\) > 0\)/, '列头应跟随数据');
 });
+
+test('the credits page polls while the credit cache is cold', () => {
+  // /api/state 的积分缓存是「普通读取立即返回快照」：首次访问返回
+  // accounts:[] + creditPending:true。不轮询的话用户第一次点进来永远看到
+  // 「暂无积分数据」——这正是 2026-12-10 实测的缺陷。
+  const block = source.slice(source.indexOf('  async function creditsPage('), source.indexOf('  const renderers='));
+  assert.match(block, /creditPending/, '应识别 creditPending 标记');
+  assert.match(block, /scheduleCreditReadback\(/, '冷缓存时应按账号页同一套退避回读');
+  assert.match(block, /正在统计积分/, '等待期间应显示进度文案而不是「暂无数据」');
+});
+
+test('the credits page asks accountsFor by provider id, not realm', () => {
+  // accountsFor 的参数是 provider id（workbuddy/trae/autoclaw）。早期版本误传
+  // realm（cn/global/trae），workbuddy 两次都取不到账号，整页空白。
+  const block = source.slice(source.indexOf('  async function creditsPage('), source.indexOf('  const renderers='));
+  assert.match(block, /\['workbuddy','trae','autoclaw'\]/, '应按 provider id 取数');
+  assert.doesNotMatch(block, /CREDIT_REALM_ORDER\.map\(async provider/, '不应把 realm 当 provider 传');
+});

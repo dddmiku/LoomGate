@@ -1760,8 +1760,10 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     {key:'later', label:'30 天后', cls:''},
     {key:'unlimited', label:'不会过期', cls:'ok'},
   ];
-  const CREDIT_REALM_ORDER = ['cn', 'global', 'trae'];
-  const CREDIT_REALM_NAME = {cn:'国内区', global:'国际区', trae:'Trae'};
+  // 分组顺序：workbuddy 的 cn/global 在前（积分分档只在这两个域有），
+  // 然后是 trae 与 autoclaw（各自单域）。未知分组会兜底追加到末尾。
+  const CREDIT_REALM_ORDER = ['cn', 'global', 'trae', 'autoclaw'];
+  const CREDIT_REALM_NAME = {cn:'国内区', global:'国际区', trae:'Trae', autoclaw:'AutoClaw'};
 
   // expiryOf 把 credits.expiry 归一成分档 + 合计。缺分档时全 0，由调用方回落到
   // credits.expiring（旧网关只给标量合计）。
@@ -1805,70 +1807,109 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     const generation = state.version;
     installViewContent(heading(button('reload','刷新积分','','quiet')) +
       `<div id="credits-head" class="exp-hd"></div><div id="credits-bars" class="exp-bars"></div><div id="credits-list" class="loading">正在读取积分…</div>`);
-    // 三域一起取：这一页的目的就是横向比较「哪个域的积分要浪费了」。
-    const perProvider = await Promise.all(CREDIT_REALM_ORDER.map(async provider => {
-      try{
-        const rows = await accountsFor(provider);
-        return rows.map(a => ({...a, realm:a.realm || provider, provider}));
-      }catch(e){ if(e.name === 'AbortError') throw e; return []; }
-    }));
-    if(generation !== state.version) return;
-    const all = perProvider.flat().filter(creditHasBalance);
     const head = $('#credits-head'), bars = $('#credits-bars'), list = $('#credits-list');
-    if(!all.length){
-      head.innerHTML = ''; bars.innerHTML = '';
-      list.innerHTML = empty('暂无积分数据','账号积分需要先接入并启用账号；首次查询约需几秒。');
-      return;
-    }
-    const total = {sum:0};
-    let remain = 0, soon7 = 0, nextEnd = '';
-    for(const a of all){
-      const e = expiryOf(a.credits);
-      for(const b of EXPIRY_BUCKETS) total[b.key] = (total[b.key] || 0) + e[b.key];
-      total.sum += e.sum;
-      remain += a.credits.remain;
-      soon7 += expiringSoon(a.credits, 7);
-      if(e.next_end && (!nextEnd || new Date(e.next_end) < new Date(nextEnd))) nextEnd = e.next_end;
-    }
-    const pctSoon = remain ? Math.round(soon7 / remain * 100) : 0;
-    head.innerHTML =
-      `<div class="metric"><div class="k">7 天内到期</div><div class="v"><b>${number(soon7)}</b><small>积分</small></div>` +
-      `<div class="s ${soon7 > 0 ? 'warn' : ''}">${soon7 > 0 ? `占剩余 ${pctSoon}%，到期即作废` : '暂无即将作废的积分'}</div></div>` +
-      `<div class="metric"><div class="k">剩余合计</div><div class="v"><b>${number(remain)}</b><small>积分</small></div>` +
-      `<div class="s">${all.length} 个账号取到</div></div>` +
-      `<div class="metric"><div class="k">最近一次到期</div><div class="v"><b>${nextEnd ? date(nextEnd).replace(/\s.*$/, '') : '—'}</b></div>` +
-      `<div class="s">${nextEnd ? date(nextEnd) : '无到期积分'}</div></div>`;
-    // 分档条：把余额按紧迫度铺开，一眼看出「多少要作废」。
-    bars.innerHTML = EXPIRY_BUCKETS.map(b => {
-      const v = total[b.key] || 0;
-      if(!v) return '';
-      const pct = remain ? v / remain * 100 : 0;
-      return `<div class="exp-bar ${b.cls}"><div class="exp-bar-h"><span>${esc(b.label)}</span><b>${number(v)}</b></div>` +
-        `<div class="exp-bar-t"><i style="width:${Math.max(1, Math.round(pct))}%"></i></div>` +
-        `<div class="exp-bar-s">${pct.toFixed(pct < 10 ? 1 : 0)}%</div></div>`;
-    }).join('');
-    // 只保留本次确有余额的档位列——全铺出来是一堵灰墙，有数字的那格反而被淹没。
-    const cols = EXPIRY_BUCKETS.filter(b => (total[b.key] || 0) > 0);
-    const showNext = cols.some(b => b.key !== 'unlimited');
-    const rows = all.slice().sort((x, y) => expiringSoon(y.credits, 7) - expiringSoon(x.credits, 7));
-    const groups = CREDIT_REALM_ORDER.filter(r => rows.some(a => a.realm === r));
-    for(const r of new Set(rows.map(a => a.realm))) if(!groups.includes(r)) groups.push(r);
-    const header = `<tr><th>账号</th><th class="r">剩余</th>${cols.map(b => `<th class="r">${esc(b.label)}</th>`).join('')}${showNext ? '<th>最近到期</th>' : ''}</tr>`;
-    const body = groups.map(realm => {
-      const mine = rows.filter(a => a.realm === realm);
-      if(!mine.length) return '';
-      const part = mine.reduce((s, a) => s + expiringSoon(a.credits, 7), 0);
-      const groupRow = `<tr class="group"><td colspan="${2 + cols.length + (showNext ? 1 : 0)}">${esc(CREDIT_REALM_NAME[realm] || realm)}` +
-        `<span class="small muted"> · ${mine.length} 个账号 · 7 天内到期 ${number(part)}</span></td></tr>`;
-      return groupRow + mine.map(a => {
+    // 三域一起取：这一页的目的就是横向比较「哪个域的积分要浪费了」。
+    // 注意 accountsFor 的参数是 **provider id**（workbuddy/trae/autoclaw），不是
+    // realm（cn/global/trae）。早期版本误传 realm，导致 workbuddy 的 cn 与 global
+    // 两次都取不到账号，整页显示「暂无积分数据」。
+    //
+    // 另一条同样致命：/api/state 的积分缓存是「普通读取立即返回快照」——首次
+    // 访问（缓存冷）返回的是 accounts:[] + creditPending:true，必须像账号页那样
+    // 轮询补取。否则用户第一次点进来永远看到「暂无积分数据」。
+    let querying = false;
+    const load = async () => {
+      let pending = false;
+      const perProvider = await Promise.all(['workbuddy','trae','autoclaw'].map(async provider => {
+        try{
+          const rows = await accountsFor(provider, undefined, data => {
+            if(data?.creditPending) pending = true;
+          });
+          // realm 只用于分组展示。workbuddy 的账号自带 cn/global；trae 与 autoclaw
+          // 各自只有一个域，直接用 provider 当分组键，不要伪造 realm。
+          return rows.map(a => ({...a, provider, realm:a.realm || provider}));
+        }catch(e){ if(e.name === 'AbortError') throw e; return []; }
+      }));
+      return {rows: perProvider.flat(), pending};
+    };
+    const draw = (rows, waiting) => {
+      if(generation !== state.version) return;
+      const all = rows.filter(creditHasBalance);
+      if(!all.length){
+        head.innerHTML = ''; bars.innerHTML = '';
+        list.innerHTML = waiting
+          ? '<div class="loading">正在统计积分…首次查询约需几秒，完成后自动刷新。</div>'
+          : empty('暂无积分数据','账号积分需要先接入并启用账号；首次查询约需几秒。');
+        return;
+      }
+      const total = {sum:0};
+      let remain = 0, soon7 = 0, nextEnd = '';
+      for(const a of all){
         const e = expiryOf(a.credits);
-        const cells = cols.map(b => `<td class="r">${e[b.key] ? number(e[b.key]) : '—'}</td>`).join('');
-        return `<tr><td><strong>${esc(a.nickname || a.id)}</strong><p class="small muted">${esc(a.id.slice(0, 8))}</p></td>` +
-          `<td class="r"><strong>${number(a.credits.remain)}</strong></td>${cells}` +
-          `${showNext ? `<td class="small">${e.next_end ? date(e.next_end) : '—'}</td>` : ''}</tr>`;
+        for(const b of EXPIRY_BUCKETS) total[b.key] = (total[b.key] || 0) + e[b.key];
+        total.sum += e.sum;
+        remain += a.credits.remain;
+        soon7 += expiringSoon(a.credits, 7);
+        if(e.next_end && (!nextEnd || new Date(e.next_end) < new Date(nextEnd))) nextEnd = e.next_end;
+      }
+      const pctSoon = remain ? Math.round(soon7 / remain * 100) : 0;
+      head.innerHTML =
+        `<div class="metric"><div class="k">7 天内到期</div><div class="v"><b>${number(soon7)}</b><small>积分</small></div>` +
+        `<div class="s ${soon7 > 0 ? 'warn' : ''}">${soon7 > 0 ? `占剩余 ${pctSoon}%，到期即作废` : '暂无即将作废的积分'}</div></div>` +
+        `<div class="metric"><div class="k">剩余合计</div><div class="v"><b>${number(remain)}</b><small>积分</small></div>` +
+        `<div class="s">${all.length} 个账号取到</div></div>` +
+        `<div class="metric"><div class="k">最近一次到期</div><div class="v"><b>${nextEnd ? date(nextEnd).replace(/\s.*$/, '') : '—'}</b></div>` +
+        `<div class="s">${nextEnd ? date(nextEnd) : '无到期积分'}</div></div>`;
+      // 分档条：把余额按紧迫度铺开，一眼看出「多少要作废」。
+      // 上游目前多数账号只给 remain 标量、不给 expiry 分档；那种情况下六档全 0，
+      // 这里就整块不渲染——比画六条 0% 的空条更有用。
+      const barHTML = EXPIRY_BUCKETS.map(b => {
+        const v = total[b.key] || 0;
+        if(!v) return '';
+        const pct = remain ? v / remain * 100 : 0;
+        return `<div class="exp-bar ${b.cls}"><div class="exp-bar-h"><span>${esc(b.label)}</span><b>${number(v)}</b></div>` +
+          `<div class="exp-bar-t"><i style="width:${Math.max(1, Math.round(pct))}%"></i></div>` +
+          `<div class="exp-bar-s">${pct.toFixed(pct < 10 ? 1 : 0)}%</div></div>`;
       }).join('');
-    }).join('');
-    list.innerHTML = `<div class="table-wrap"><table><thead>${header}</thead><tbody>${body}</tbody></table></div>`;
+      bars.innerHTML = barHTML;
+      // 只保留本次确有余额的档位列——全铺出来是一堵灰墙，有数字的那格反而被淹没。
+      const cols = EXPIRY_BUCKETS.filter(b => (total[b.key] || 0) > 0);
+      const showNext = cols.some(b => b.key !== 'unlimited');
+      const rows2 = all.slice().sort((x, y) => expiringSoon(y.credits, 7) - expiringSoon(x.credits, 7));
+      const groups = CREDIT_REALM_ORDER.filter(r => rows2.some(a => a.realm === r));
+      for(const r of new Set(rows2.map(a => a.realm))) if(!groups.includes(r)) groups.push(r);
+      const header = `<tr><th>账号</th><th class="r">剩余</th>${cols.map(b => `<th class="r">${esc(b.label)}</th>`).join('')}${showNext ? '<th>最近到期</th>' : ''}</tr>`;
+      const body = groups.map(realm => {
+        const mine = rows2.filter(a => a.realm === realm);
+        if(!mine.length) return '';
+        const part = mine.reduce((s, a) => s + expiringSoon(a.credits, 7), 0);
+        const groupRow = `<tr class="group"><td colspan="${2 + cols.length + (showNext ? 1 : 0)}">${esc(CREDIT_REALM_NAME[realm] || realm)}` +
+          `<span class="small muted"> · ${mine.length} 个账号 · 7 天内到期 ${number(part)}</span></td></tr>`;
+        return groupRow + mine.map(a => {
+          const e = expiryOf(a.credits);
+          const cells = cols.map(b => `<td class="r">${e[b.key] ? number(e[b.key]) : '—'}</td>`).join('');
+          return `<tr><td><strong>${esc(a.nickname || a.id)}</strong><p class="small muted">${esc(a.id.slice(0, 8))}</p></td>` +
+            `<td class="r"><strong>${number(a.credits.remain)}</strong></td>${cells}` +
+            `${showNext ? `<td class="small">${e.next_end ? date(e.next_end) : '—'}</td>` : ''}</tr>`;
+        }).join('');
+      }).join('');
+      list.innerHTML = `<div class="table-wrap"><table><thead>${header}</thead><tbody>${body}</tbody></table></div>`;
+    };
+    const first = await load();
+    if(generation !== state.version) return;
+    querying = first.pending;
+    draw(first.rows, querying);
+    if(!querying) return;
+    // 缓存冷：按账号页同一套退避回读，最多 7 次。只做普通快照读，不走 refresh=1
+    // （那会让每次轮询都打一次上游）。
+    scheduleCreditReadback(
+      () => generation === state.version && state.route === 'credits',
+      async () => load(),
+      result => {
+        if(!result) return false;
+        querying = result.pending;
+        draw(result.rows, querying);
+        return querying;
+      });
   }
 
   const renderers={overview,providers:services,accounts,credits:creditsPage,tasks,schedules:tasks,runs:tasks,usage,logs,keys:keyPage,migration,settings};
