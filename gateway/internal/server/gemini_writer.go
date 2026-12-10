@@ -429,17 +429,23 @@ func (g *geminiWriter) validatedTools() ([]any, error) {
 	parts := make([]any, 0, len(indices))
 	for _, index := range indices {
 		tool := g.tools[index]
-		var args map[string]any
+		var args any
 		// 无参数工具的空串是上游层认可的合法形状（见 chat_output_contract.go 交付时归一为
 		// {}、responses.go 的 validateResponseToolCall）。jsonutil.Decode("") 返回 EOF，
 		// 直接判死会让「模型调用了一个无参数工具」整轮失败（非流 502 / 流内 OTHER 终态），
 		// 而 Chat、Responses、Anthropic 都能交付同一个上游帧——只有 Gemini 拒绝，属于
 		// 协议间行为不一致（2026-09-30 深度体检发现）。空串按空对象处理，语义等价。
+		//
+		// 2026-12-10：args 从 map[string]any 放宽为 any，与另外三条路径保持一致。
+		// 上游发 JSON 数组时不再整轮失败。
 		arguments := tool.arguments.String()
 		if strings.TrimSpace(arguments) == "" {
 			arguments = "{}"
 		}
-		if strings.TrimSpace(tool.id) == "" || strings.TrimSpace(tool.name) == "" || jsonutil.Decode([]byte(arguments), &args) != nil || args == nil {
+		if strings.TrimSpace(tool.id) == "" || strings.TrimSpace(tool.name) == "" || !validToolArguments(arguments) {
+			return nil, fmt.Errorf("upstream ended with incomplete or invalid tool arguments")
+		}
+		if jsonutil.Decode([]byte(arguments), &args) != nil || args == nil {
 			return nil, fmt.Errorf("upstream ended with incomplete or invalid tool arguments")
 		}
 		part := map[string]any{"functionCall": map[string]any{"id": tool.id, "name": tool.name, "args": args}}

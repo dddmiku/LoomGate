@@ -533,17 +533,25 @@ func (m *messagesWriter) completeLocked() {
 	m.ended = true
 }
 
-func (t *messagesTool) input() (map[string]any, error) {
-	var input map[string]any
+func (t *messagesTool) input() (any, error) {
 	// 无参数工具的空串是上游层认可的合法形状（见 chat_output_contract.go 交付时归一为
 	// {}、responses.go 的 validateResponseToolCall）。jsonutil.Decode("") 返回 EOF，
 	// 直接判死会让「模型调用了一个无参数工具」整轮失败——Chat 与 Responses 早已接受，
 	// Anthropic 漏了（2026-09-30 深度体检发现）。空串按空对象处理，语义等价。
+	//
+	// 2026-12-10：返回值从 map[string]any 放宽为 any。上游把参数发成 JSON 数组时
+	// （模型调用「列表型」工具很常见），解进 map 必然失败，于是已经吐出去的正文被
+	// 硬转成 response_contract_violation，客户端显示 "Connection lost mid-response"。
+	// input_json_delta 本来就是原样字符串透传，网关不该把数组当非法。
 	arguments := t.arguments.String()
 	if strings.TrimSpace(arguments) == "" {
 		arguments = "{}"
 	}
-	if strings.TrimSpace(t.id) == "" || strings.TrimSpace(t.name) == "" || jsonutil.Decode([]byte(arguments), &input) != nil || input == nil {
+	if strings.TrimSpace(t.id) == "" || strings.TrimSpace(t.name) == "" || !validToolArguments(arguments) {
+		return nil, fmt.Errorf("upstream ended with incomplete or invalid tool arguments")
+	}
+	var input any
+	if jsonutil.Decode([]byte(arguments), &input) != nil || input == nil {
 		return nil, fmt.Errorf("upstream ended with incomplete or invalid tool arguments")
 	}
 	return input, nil

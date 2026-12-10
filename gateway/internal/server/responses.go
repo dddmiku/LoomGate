@@ -2209,8 +2209,10 @@ func validateResponseToolCall(name, args string, argumentsSeen bool) error {
 		// 无参数工具的合法形状（空串），上游层已按合法处理。
 		return nil
 	}
-	var object map[string]json.RawMessage
-	if json.Unmarshal([]byte(args), &object) != nil || object == nil {
+	// 2026-12-10：只要求合法 JSON，不再要求必须是对象。模型调用「列表型」工具时
+	// 会发 JSON 数组，解进 map 必然失败 → 已交付的正文被硬转成契约违规，
+	// 客户端显示 "Connection lost mid-response"。
+	if !validToolArguments(args) {
 		return fmt.Errorf("upstream ended with incomplete or invalid tool arguments")
 	}
 	return nil

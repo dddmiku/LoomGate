@@ -52,7 +52,11 @@ func TestNFResponsesToolsWaitForWholeValidatedGroup(t *testing.T) {
 		{"none", "none", "Read", `{"path":"file.txt"}`, "", true, false, false},
 		{"strict", "auto", "Read", `{"path":3}`, "", true, true, false},
 		{"null arguments", "auto", "Read", `null`, "", true, false, false},
-		{"array arguments", "auto", "Read", `[]`, "", true, false, false},
+		// 数组参数只有在对 strict schema 时才是非法。非 strict 工具没有 schema 约束，
+		// 合法 JSON 数组应放行（2026-12-10：旧断言把非 strict 数组也判死，导致上游
+		// 发数组时「已交付正文之后」整轮失败，客户端显示 Connection lost mid-response）。
+		{"array arguments strict", "auto", "Read", `[]`, "", true, true, false},
+		{"array arguments non-strict", "auto", "Read", `[]`, "", true, false, true},
 		// 禁止并行而上游仍返回两个调用：只交付第一个，不再整轮失败（见 keepFirstToolCall）。
 		{"parallel", "auto", "Read", `{"path":"file.txt"}`, "", false, false, true},
 		{"duplicate identity", "auto", "Read", `{"path":"file.txt"}`, "", true, false, false},

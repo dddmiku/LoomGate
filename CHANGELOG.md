@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.1
+
+- 修复「Connection lost mid-response」：上游把工具参数发成 JSON 数组时，三条交付路径（Anthropic Messages / Responses / Chat）都把参数解码进 `map[string]any`，数组必然解码失败，于是正文已经吐出去之后被硬转成 `response_contract_violation` 错误帧。客户端看到的就是流中途断掉。
+- 参数契约从「必须是 JSON 对象」放宽为「必须是合法 JSON」。空串仍按空对象处理。声明了 strict schema 的工具不受影响——数组对 object schema 依然会被 schema 校验正确拒绝。
+- 生产证据：`requests.jsonl` 里 4 条 anthropic 契约违规全部是 `finish_reason=tool_calls` 且已产出 150–886 token，输入都是 67K–81K 的超长上下文。
+- 三协议各加一条数组参数回归测试；`nf_protocol_boundary_test.go` 的 `array arguments` 用例拆成 strict（拒绝）与非 strict（放行）两条。
+
 ## v1.1.0
 
 - 修复大请求直接 413 且「网关不压缩」的问题。根因是出站图片预算配成 30MB，几乎等于入站 32MB——裁剪阈值永远达不到，生产日志里「出站图片预算」一次都没触发过，整条裁剪链路等于关掉。
