@@ -1833,7 +1833,11 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     };
     const draw = (rows, waiting) => {
       if(generation !== state.version) return;
-      const all = rows.filter(creditHasBalance);
+      // 注意：filter 的回调拿到的是**整行**，不是 row.credits。直接写
+      // rows.filter(creditHasBalance) 会把 credit 形参当成行对象，row.remain
+      // 恒为 undefined，于是所有账号都被过滤掉——页面显示「暂无积分数据」，
+      // 而网络请求全部 200、数据完好。2026-12-10 实测缺陷。
+      const all = rows.filter(a => creditHasBalance(a.credits));
       if(!all.length){
         head.innerHTML = ''; bars.innerHTML = '';
         list.innerHTML = waiting

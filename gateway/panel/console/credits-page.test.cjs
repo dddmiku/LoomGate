@@ -62,3 +62,32 @@ test('the credits page asks accountsFor by provider id, not realm', () => {
   assert.match(block, /\['workbuddy','trae','autoclaw'\]/, '应按 provider id 取数');
   assert.doesNotMatch(block, /CREDIT_REALM_ORDER\.map\(async provider/, '不应把 realm 当 provider 传');
 });
+
+test('the balance filter receives row.credits, not the row itself', () => {
+  // filter 的回调拿到的是整行。写成 rows.filter(creditHasBalance) 会让
+  // credit 形参绑定到行对象，row.remain 恒为 undefined → 所有账号被过滤掉，
+  // 页面显示「暂无积分数据」，而网络请求全部 200。2026-12-10 实测缺陷。
+  // 断言只看真实调用：`rows.filter(creditHasBalance)` 后面紧跟 `;` 或换行，
+  // 不匹配注释里提到它的文字。
+  const block = source.slice(source.indexOf('  async function creditsPage('), source.indexOf('  const renderers='));
+  assert.doesNotMatch(block, /=\s*rows\.filter\(creditHasBalance\)\s*;/, '不能把整行当 credit 传给 filter');
+  assert.match(block, /rows\.filter\(a => creditHasBalance\(a\.credits\)\)/, '必须显式取 row.credits');
+});
+
+test('creditHasBalance accepts the real production shape', () => {
+  // 生产 /api/state 的 credits.remain 是 JSON 数字；autoclaw 的 remain 可能是 0，
+  // 0 也是有效余额（typeof 0 === 'number'），不能被当成「未读取」。
+  // 直接对源码求值（函数体只有一行 return），避免切片被截断。
+  const start = source.indexOf('  function creditHasBalance(');
+  assert.ok(start >= 0, 'creditHasBalance 应存在');
+  const body = source.slice(start, source.indexOf('\n  }', start) + 4);
+  const fn = eval('(' + body.trim().replace(/^function /, 'function ') + ')');
+  assert.equal(fn({remain: 1770}), true);
+  assert.equal(fn({remain: 0}), true, '0 是有效余额');
+  // 其余只断言 falsy：`credit && ...` 对 null/undefined 返回的是那个值本身，
+  // 不是布尔 false，但用于 filter 效果等价。
+  assert.ok(!fn({remain: null}));
+  assert.ok(!fn({}));
+  assert.ok(!fn(null));
+  assert.ok(!fn(undefined));
+});

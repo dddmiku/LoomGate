@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.5
+
+- 修复积分详情页仍然显示「暂无积分数据」：`rows.filter(creditHasBalance)` 把整行对象当成了 `credits` 传给过滤函数，`row.remain` 恒为 `undefined`，于是所有账号都被过滤掉。网络请求全部 200、数据完好，只是前端一个参数传错。改为 `rows.filter(a => creditHasBalance(a.credits))`。
+- 这次先在真实生产数据上验证再发版：用拦截响应把修复版 app.js 注入生产页面，确认渲染出三张卡（7 天内到期 7,861 / 剩余合计 40,598 / 最近到期 2026-12-11）、六条分档条、45 个账号按四个域分组，零页面错误。
+
 ## v1.1.4
 
 - 修复积分详情页打开后显示「暂无积分数据」：两个原因叠加。① 取数时把 realm（cn/global/trae）当成 provider id 传给了 `accountsFor`，workbuddy 的国内与国际两次都取不到账号；② `/api/state` 的积分缓存是「普通读取立即返回快照」，首次访问返回的是空账号 + `creditPending`，页面没有像账号页那样轮询补取，于是永远停在「暂无数据」。
