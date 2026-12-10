@@ -91,3 +91,36 @@ test('creditHasBalance accepts the real production shape', () => {
   assert.ok(!fn(null));
   assert.ok(!fn(undefined));
 });
+
+test('the credits page has a realm filter, a search box and a sort control', () => {
+  // 45 个账号一屏翻不完：必须能先筛后看，而不是一路往下滚。
+  const block = source.slice(source.indexOf('  async function creditsPage('), source.indexOf('  const renderers='));
+  assert.match(block, /id="credits-realm"/, '应有区域筛选容器');
+  assert.match(block, /id="credits-search"/, '应有搜索框');
+  assert.match(block, /id="credits-sort"/, '应有排序选择');
+  assert.match(block, /state\.creditRealm/, '筛选状态应可切换');
+  assert.match(block, /state\.creditQuery/, '搜索状态应可切换');
+  assert.match(block, /state\.creditSort/, '排序状态应可切换');
+});
+
+test('summary cards stay on the full set while the table is filtered', () => {
+  // 三张卡与分档条是「整个账号池」的画像；跟着筛选变会让用户以为总余额
+  // 只有当前筛选的那几个号。
+  const block = source.slice(source.indexOf('  async function creditsPage('), source.indexOf('  const renderers='));
+  const headBlock = block.slice(block.indexOf('const total = {sum:0};'), block.indexOf('const cols = EXPIRY_BUCKETS.filter'));
+  assert.ok(headBlock.length > 0, '汇总块应存在');
+  assert.match(headBlock, /for\(const a of all\)/, '汇总应遍历全量 all');
+  assert.match(block, /const filtered = all\.filter\(/, '表格才做筛选');
+});
+
+test('every sort option is implemented', () => {
+  const block = source.slice(source.indexOf('  async function creditsPage('), source.indexOf('  const renderers='));
+  // remain / next / name 是显式分支；expiring 是默认兜底（最后一个 return）。
+  for (const key of ['remain', 'next', 'name']) {
+    assert.match(block, new RegExp(`sort === '${key}'`), `排序 ${key} 应有实现`);
+  }
+  const sortBlock = block.slice(block.indexOf('const sorted = filtered.slice()'), block.indexOf('const rows2 = sorted;'));
+  const returns = sortBlock.match(/return /g) || [];
+  assert.ok(returns.length >= 4, '应有四个排序分支（含 expiring 兜底）');
+  assert.match(sortBlock, /expiringSoon\(y\.credits, 7\) - expiringSoon\(x\.credits, 7\)/, 'expiring 兜底按 7 天内到期降序');
+});

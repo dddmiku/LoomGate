@@ -1806,8 +1806,19 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
   async function creditsPage(){
     const generation = state.version;
     installViewContent(heading(button('reload','刷新积分','','quiet')) +
-      `<div id="credits-head" class="exp-hd"></div><div id="credits-bars" class="exp-bars"></div><div id="credits-list" class="loading">正在读取积分…</div>`);
+      `<div id="credits-head" class="exp-hd"></div><div id="credits-bars" class="exp-bars"></div>` +
+      // 45 个账号一屏翻不完：给域筛选 + 搜索 + 排序。默认按「7 天内到期」降序，
+      // 因为这一页的目的就是找「哪个号的分要先作废」。
+      `<div class="context-bar credits-toolbar">` +
+        `<div id="credits-realm" class="realm-filter" role="group" aria-label="按区域筛选"></div>` +
+        `<label class="search"><span class="sr-only">搜索昵称或账号标识</span><input id="credits-search" placeholder="搜索昵称或账号标识"></label>` +
+        `<label class="credits-sort">排序<select id="credits-sort"><option value="expiring">7 天内到期</option><option value="remain">剩余积分</option><option value="next">最近到期</option><option value="name">昵称</option></select></label>` +
+      `</div>` +
+      `<div id="credits-list" class="loading">正在读取积分…</div>`);
     const head = $('#credits-head'), bars = $('#credits-bars'), list = $('#credits-list');
+    // 筛选状态只活在本页（state.creditRealm / creditQuery / creditSort）。
+    // 不写进 URL：切走再回来重置成「全部」是合理默认，和账号页一致。
+    let allRows = [], waiting = false;
     // 三域一起取：这一页的目的就是横向比较「哪个域的积分要浪费了」。
     // 注意 accountsFor 的参数是 **provider id**（workbuddy/trae/autoclaw），不是
     // realm（cn/global/trae）。早期版本误传 realm，导致 workbuddy 的 cn 与 global
@@ -1831,6 +1842,24 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
       }));
       return {rows: perProvider.flat(), pending};
     };
+    // 域筛选：只显示当前数据里真的有的域，避免出现点了没结果的空按钮。
+    // 「全部」永远在第一位，计数用全量而不是筛选后的子集。
+    const drawRealmFilter = () => {
+      const bar = $('#credits-realm');
+      if(!bar) return;
+      const counts = {};
+      for(const a of allRows) counts[a.realm] = (counts[a.realm] || 0) + 1;
+      const realms = CREDIT_REALM_ORDER.filter(r => counts[r] > 0);
+      for(const r of Object.keys(counts)) if(!realms.includes(r)) realms.push(r);
+      bar.innerHTML = [['', '全部', allRows.length], ...realms.map(r => [r, CREDIT_REALM_NAME[r] || r, counts[r]])]
+        .map(([id, label, n]) => `<button type="button" data-credit-realm="${esc(id)}" aria-pressed="${(state.creditRealm || '') === id}">${esc(label)}<small>${n}</small></button>`).join('');
+      bar.onclick = e => {
+        const t = e.target.closest('[data-credit-realm]');
+        if(!t || t.getAttribute('aria-pressed') === 'true') return;
+        state.creditRealm = t.dataset.creditRealm;
+        draw(allRows, waiting);
+      };
+    };
     const draw = (rows, waiting) => {
       if(generation !== state.version) return;
       // 注意：filter 的回调拿到的是**整行**，不是 row.credits。直接写
@@ -1838,13 +1867,16 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
       // 恒为 undefined，于是所有账号都被过滤掉——页面显示「暂无积分数据」，
       // 而网络请求全部 200、数据完好。2026-12-10 实测缺陷。
       const all = rows.filter(a => creditHasBalance(a.credits));
+      allRows = all;
       if(!all.length){
-        head.innerHTML = ''; bars.innerHTML = '';
+        head.innerHTML = ''; bars.innerHTML = ''; drawRealmFilter();
         list.innerHTML = waiting
           ? '<div class="loading">正在统计积分…首次查询约需几秒，完成后自动刷新。</div>'
           : empty('暂无积分数据','账号积分需要先接入并启用账号；首次查询约需几秒。');
         return;
       }
+      // 顶部三张卡与分档条始终按**全量**统计：它们是「整个账号池」的画像，
+      // 跟着筛选变会让用户以为总余额只有当前筛选的那几个号。
       const total = {sum:0};
       let remain = 0, soon7 = 0, nextEnd = '';
       for(const a of all){
@@ -1875,10 +1907,30 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
           `<div class="exp-bar-s">${pct.toFixed(pct < 10 ? 1 : 0)}%</div></div>`;
       }).join('');
       bars.innerHTML = barHTML;
+      drawRealmFilter();
       // 只保留本次确有余额的档位列——全铺出来是一堵灰墙，有数字的那格反而被淹没。
       const cols = EXPIRY_BUCKETS.filter(b => (total[b.key] || 0) > 0);
       const showNext = cols.some(b => b.key !== 'unlimited');
-      const rows2 = all.slice().sort((x, y) => expiringSoon(y.credits, 7) - expiringSoon(x.credits, 7));
+      // 筛选与排序只作用于账号表。
+      const realm = state.creditRealm || '';
+      const query = (state.creditQuery || '').toLowerCase();
+      const filtered = all.filter(a =>
+        (!realm || a.realm === realm) &&
+        (!query || (a.id + ' ' + (a.nickname || '') + ' ' + (a.mobile || '')).toLowerCase().includes(query)));
+      const sort = state.creditSort || 'expiring';
+      const sorted = filtered.slice().sort((x, y) => {
+        if(sort === 'remain') return (y.credits.remain || 0) - (x.credits.remain || 0);
+        if(sort === 'next'){
+          const tx = expiryOf(x.credits).next_end, ty = expiryOf(y.credits).next_end;
+          if(!tx && !ty) return 0;
+          if(!tx) return 1;
+          if(!ty) return -1;
+          return new Date(tx) - new Date(ty);
+        }
+        if(sort === 'name') return String(x.nickname || x.id).localeCompare(String(y.nickname || y.id), 'zh-CN');
+        return expiringSoon(y.credits, 7) - expiringSoon(x.credits, 7);
+      });
+      const rows2 = sorted;
       const groups = CREDIT_REALM_ORDER.filter(r => rows2.some(a => a.realm === r));
       for(const r of new Set(rows2.map(a => a.realm))) if(!groups.includes(r)) groups.push(r);
       const header = `<tr><th>账号</th><th class="r">剩余</th>${cols.map(b => `<th class="r">${esc(b.label)}</th>`).join('')}${showNext ? '<th>最近到期</th>' : ''}</tr>`;
@@ -1898,6 +1950,16 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
       }).join('');
       list.innerHTML = `<div class="table-wrap"><table><thead>${header}</thead><tbody>${body}</tbody></table></div>`;
     };
+    const search = $('#credits-search');
+    if(search){
+      search.value = state.creditQuery || '';
+      search.oninput = e => { state.creditQuery = e.target.value; draw(allRows, waiting); };
+    }
+    const sortSelect = $('#credits-sort');
+    if(sortSelect){
+      sortSelect.value = state.creditSort || 'expiring';
+      sortSelect.onchange = e => { state.creditSort = e.target.value; draw(allRows, waiting); };
+    }
     const first = await load();
     if(generation !== state.version) return;
     querying = first.pending;

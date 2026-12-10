@@ -330,3 +330,15 @@ tr.plan-paused td:nth-child(5),tr.plan-paused td:nth-child(6){color:var(--text)}
   #credits-list table{font-size:12.5px}
   #credits-list th,#credits-list td{padding:8px 6px}
 }
+
+/* 积分页工具栏：域筛选 + 搜索 + 排序。45 个账号一屏翻不完，先筛后看。 */
+.credits-toolbar{align-items:center;gap:16px}
+.credits-toolbar .realm-filter button small{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.credits-toolbar .realm-filter button[aria-pressed=true] small{color:inherit}
+.credits-toolbar .search{margin-left:auto}
+.credits-toolbar .credits-sort{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);white-space:nowrap}
+.credits-toolbar .credits-sort select{width:auto;min-width:132px;font-weight:400}
+@media(max-width:700px){
+  .credits-toolbar{gap:10px}
+  .credits-toolbar .search{margin-left:0;min-width:100%;max-width:none}
+}
