@@ -47,7 +47,7 @@
     const legacy={checkin:'每日签到',balance:'余额刷新',travel:'Buddy 旅行',keepalive:'账号会话保活',growth:'成长任务',redemption:'连登奖励兑换',redeem:'连登奖励兑换',makeup:'日历补登',resources:'成长资源状态',compensation:'补偿领取',lottery:'盲盒抽奖',buddy_box:'Buddy 盲盒'};
     return legacy[key]||key;
   }
-  const routes = {overview:['','工作台','先处理需要关注的事项。'], providers:['CONNECTIONS','服务接入','按服务查看已接入账号与真实可用能力。'], accounts:['IDENTITIES','账号','集中查看启用状态、积分与最近模型活动。'], tasks:['AUTOMATION','任务','按分区查看任务、定时与运行状态。'], runs:['ACTIVITY','执行记录','查看每次派发、执行与服务端复核的结果。'], usage:['OBSERVABILITY','用量','查看网关累计请求与上游报告的用量。'], logs:['REQUEST HISTORY','请求记录','按请求查看模型、状态和耗时，不展示消息内容。'], keys:['API KEYS','API 密钥','用于调用模型接口的密钥；与面板登录账号无关。'], migration:['MIGRATION','迁移','只读核对迁移标记与工具状态；导入需离线确认。'], settings:['PREFERENCES','工作区设置','管理显示偏好、会话与迁移准备。']};
+  const routes = {overview:['','工作台','先处理需要关注的事项。'], providers:['CONNECTIONS','服务接入','按服务查看已接入账号与真实可用能力。'], accounts:['IDENTITIES','账号','集中查看启用状态、积分与最近模型活动。'], credits:['CREDITS','积分详情','按到期紧迫度查看余额，找出即将作废的积分。'], tasks:['AUTOMATION','任务','按分区查看任务、定时与运行状态。'], runs:['ACTIVITY','执行记录','查看每次派发、执行与服务端复核的结果。'], usage:['OBSERVABILITY','用量','查看网关累计请求与上游报告的用量。'], logs:['REQUEST HISTORY','请求记录','按请求查看模型、状态和耗时，不展示消息内容。'], keys:['API KEYS','API 密钥','用于调用模型接口的密钥；与面板登录账号无关。'], migration:['MIGRATION','迁移','只读核对迁移标记与工具状态；导入需离线确认。'], settings:['PREFERENCES','工作区设置','管理显示偏好、会话与迁移准备。']};
   const labels = {ready:'目录已同步',stale:'旧缓存',unavailable:'暂不可用',disabled:'已停用',queued:'等待执行',running:'执行中',succeeded:'已核验完成',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过',manual_action:'需要人工',discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
   const errorLabels = {login_required:'登录已失效，请在对应服务重新登录。',doubao_no_account:'尚未添加豆包账号，请导入 Cookie。',doubao_session_invalid:'豆包 Cookie 无效或已过期，请重新导入。',doubao_empty_answer:'上游返回了空回答，请重试。',access_token_expired:'访问令牌已过期，请重新导入 AutoClaw 凭证。',autoclaw_no_account:'尚未添加 AutoClaw 账号。',autoclaw_session_invalid:'AutoClaw 凭证无效，请重新导入。',autoclaw_empty_answer:'上游返回了空回答，请重试。',accounts_unavailable:'账号存储读取失败，请检查服务状态。',catalog_timeout:'目录读取超时，请稍后重试。',migration_timeout:'迁移预检超时：旧工作区可能过大或磁盘较慢，未写入任何文件；可改为在命令行离线执行预检。',catalog_failed:'目录读取失败，请稍后重试。',catalog_unavailable:'上游目录暂不可用。',account_not_found:'账号已不存在，请刷新账号列表。',schedule_not_saved:'计划未保存，请检查时间、时区和任务范围。',run_rejected:'执行请求未被接受，可能已有任务正在运行。',authentication_busy:'该服务还有一个登录窗口未结束，请先完成或取消它，再添加下一个账号。',authentication_request_invalid:'登录请求无效，请重新选择服务与登录方式。',authentication_not_found:'该登录流程已不存在，请重新发起。',authentication_storage_unavailable:'登录状态存储不可用，请检查服务状态。',operation_unconfirmed:'操作结果未确认，请核验官方界面后取消或重新接入。',account_save_failed:'账号保存失败，请检查服务状态。',provider_vault_unavailable:'账号库不可用，登录结果未能保存。',unauthorized:'管理会话已过期，请重新登录。'};
   Object.assign(errorLabels,{desktop_cleanup_uncertain:'客户端清理状态未确认，请检查官方客户端后再试。',desktop_ownership_lost:'本次连接的归属已变化，请重新连接官方客户端。',desktop_submission_uncertain:'请求可能已提交，请先核对官方服务状态，避免重复提交。',composer_not_empty:'官方客户端有未发送内容，请先保留或处理草稿。',desktop_model_unavailable:'当前账号的实时目录中没有此模型，请刷新目录。',desktop_native_tools_unsupported:'该请求需要官方任务运行时，但当前选择或任务上下文不匹配，未发送。',provider_output_budget_unsupported:'官方签名请求没有可兑现的输出 token 上限，本次未发送。',provider_system_instructions_unsupported:'官方签名构造器没有可验证的系统指令字段，本次未发送。'});
@@ -1747,7 +1747,131 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     };
   }
   document.addEventListener('keydown',e=>{const row=e.target.closest('.selection-row');if(!row||!['ArrowDown','ArrowUp','Home','End'].includes(e.key))return;const rows=[...row.closest('[role=listbox]').querySelectorAll('.selection-row')],i=rows.indexOf(row),next=e.key==='Home'?0:e.key==='End'?rows.length-1:Math.max(0,Math.min(rows.length-1,i+(e.key==='ArrowDown'?1:-1)));e.preventDefault();rows[next].focus();});
-  const renderers={overview,providers:services,accounts,tasks,schedules:tasks,runs:tasks,usage,logs,keys:keyPage,migration,settings};
+  // ── 积分详情页 ────────────────────────────────────────────────────────
+  // 移植自旧版 panel/src/credits.css 对应的页面：按到期紧迫度把余额分档
+  // （1/3/7/30 天内、30 天后、不会过期），顶部三张卡 + 分档条 + 按域分组的账号表。
+  // 为什么值得单开一页：总览只给一个「临期」合计，看不到「哪天、哪个号、多少分
+  // 要作废」——那正是决定先跑哪个号的信息。
+  const EXPIRY_BUCKETS = [
+    {key:'within_1d', label:'1 天内', cls:'e'},
+    {key:'within_3d', label:'3 天内', cls:'e'},
+    {key:'within_7d', label:'7 天内', cls:'w'},
+    {key:'within_30d', label:'30 天内', cls:'a'},
+    {key:'later', label:'30 天后', cls:''},
+    {key:'unlimited', label:'不会过期', cls:'ok'},
+  ];
+  const CREDIT_REALM_ORDER = ['cn', 'global', 'trae'];
+  const CREDIT_REALM_NAME = {cn:'国内区', global:'国际区', trae:'Trae'};
+
+  // expiryOf 把 credits.expiry 归一成分档 + 合计。缺分档时全 0，由调用方回落到
+  // credits.expiring（旧网关只给标量合计）。
+  function expiryOf(credit){
+    const e = credit?.expiry || {};
+    const out = {sum:0, next_end:e.next_end || ''};
+    for(const b of EXPIRY_BUCKETS){
+      const v = Number(e[b.key]) || 0;
+      out[b.key] = v;
+      out.sum += v;
+    }
+    return out;
+  }
+
+  // expiringSoon 返回「N 天内」的累计临期积分（含更紧迫档位，不含不会过期的）。
+  // 优先用分档；分档缺失时回落到 credits.expiring 标量——旧数据/旧网关只给标量，
+  // 硬走分档会把「有积分要作废」显示成 0。
+  function expiringSoon(credit, days){
+    if(!credit) return 0;
+    const e = credit.expiry;
+    if(e && typeof e === 'object'){
+      const hasBucket = EXPIRY_BUCKETS.some(b => (Number(e[b.key]) || 0) > 0);
+      if(hasBucket){
+        let sum = 0;
+        for(const b of EXPIRY_BUCKETS){
+          if(b.key === 'later' || b.key === 'unlimited') continue;
+          const d = parseInt(b.label, 10); // "1 天内" → 1
+          if(d <= days) sum += Number(e[b.key]) || 0;
+        }
+        return sum;
+      }
+    }
+    return typeof credit.expiring === 'number' ? credit.expiring : 0;
+  }
+
+  function creditHasBalance(credit){
+    return credit && typeof credit.remain === 'number';
+  }
+
+  async function creditsPage(){
+    const generation = state.version;
+    installViewContent(heading(button('reload','刷新积分','','quiet')) +
+      `<div id="credits-head" class="exp-hd"></div><div id="credits-bars" class="exp-bars"></div><div id="credits-list" class="loading">正在读取积分…</div>`);
+    // 三域一起取：这一页的目的就是横向比较「哪个域的积分要浪费了」。
+    const perProvider = await Promise.all(CREDIT_REALM_ORDER.map(async provider => {
+      try{
+        const rows = await accountsFor(provider);
+        return rows.map(a => ({...a, realm:a.realm || provider, provider}));
+      }catch(e){ if(e.name === 'AbortError') throw e; return []; }
+    }));
+    if(generation !== state.version) return;
+    const all = perProvider.flat().filter(creditHasBalance);
+    const head = $('#credits-head'), bars = $('#credits-bars'), list = $('#credits-list');
+    if(!all.length){
+      head.innerHTML = ''; bars.innerHTML = '';
+      list.innerHTML = empty('暂无积分数据','账号积分需要先接入并启用账号；首次查询约需几秒。');
+      return;
+    }
+    const total = {sum:0};
+    let remain = 0, soon7 = 0, nextEnd = '';
+    for(const a of all){
+      const e = expiryOf(a.credits);
+      for(const b of EXPIRY_BUCKETS) total[b.key] = (total[b.key] || 0) + e[b.key];
+      total.sum += e.sum;
+      remain += a.credits.remain;
+      soon7 += expiringSoon(a.credits, 7);
+      if(e.next_end && (!nextEnd || new Date(e.next_end) < new Date(nextEnd))) nextEnd = e.next_end;
+    }
+    const pctSoon = remain ? Math.round(soon7 / remain * 100) : 0;
+    head.innerHTML =
+      `<div class="metric"><div class="k">7 天内到期</div><div class="v"><b>${number(soon7)}</b><small>积分</small></div>` +
+      `<div class="s ${soon7 > 0 ? 'warn' : ''}">${soon7 > 0 ? `占剩余 ${pctSoon}%，到期即作废` : '暂无即将作废的积分'}</div></div>` +
+      `<div class="metric"><div class="k">剩余合计</div><div class="v"><b>${number(remain)}</b><small>积分</small></div>` +
+      `<div class="s">${all.length} 个账号取到</div></div>` +
+      `<div class="metric"><div class="k">最近一次到期</div><div class="v"><b>${nextEnd ? date(nextEnd).replace(/\s.*$/, '') : '—'}</b></div>` +
+      `<div class="s">${nextEnd ? date(nextEnd) : '无到期积分'}</div></div>`;
+    // 分档条：把余额按紧迫度铺开，一眼看出「多少要作废」。
+    bars.innerHTML = EXPIRY_BUCKETS.map(b => {
+      const v = total[b.key] || 0;
+      if(!v) return '';
+      const pct = remain ? v / remain * 100 : 0;
+      return `<div class="exp-bar ${b.cls}"><div class="exp-bar-h"><span>${esc(b.label)}</span><b>${number(v)}</b></div>` +
+        `<div class="exp-bar-t"><i style="width:${Math.max(1, Math.round(pct))}%"></i></div>` +
+        `<div class="exp-bar-s">${pct.toFixed(pct < 10 ? 1 : 0)}%</div></div>`;
+    }).join('');
+    // 只保留本次确有余额的档位列——全铺出来是一堵灰墙，有数字的那格反而被淹没。
+    const cols = EXPIRY_BUCKETS.filter(b => (total[b.key] || 0) > 0);
+    const showNext = cols.some(b => b.key !== 'unlimited');
+    const rows = all.slice().sort((x, y) => expiringSoon(y.credits, 7) - expiringSoon(x.credits, 7));
+    const groups = CREDIT_REALM_ORDER.filter(r => rows.some(a => a.realm === r));
+    for(const r of new Set(rows.map(a => a.realm))) if(!groups.includes(r)) groups.push(r);
+    const header = `<tr><th>账号</th><th class="r">剩余</th>${cols.map(b => `<th class="r">${esc(b.label)}</th>`).join('')}${showNext ? '<th>最近到期</th>' : ''}</tr>`;
+    const body = groups.map(realm => {
+      const mine = rows.filter(a => a.realm === realm);
+      if(!mine.length) return '';
+      const part = mine.reduce((s, a) => s + expiringSoon(a.credits, 7), 0);
+      const groupRow = `<tr class="group"><td colspan="${2 + cols.length + (showNext ? 1 : 0)}">${esc(CREDIT_REALM_NAME[realm] || realm)}` +
+        `<span class="small muted"> · ${mine.length} 个账号 · 7 天内到期 ${number(part)}</span></td></tr>`;
+      return groupRow + mine.map(a => {
+        const e = expiryOf(a.credits);
+        const cells = cols.map(b => `<td class="r">${e[b.key] ? number(e[b.key]) : '—'}</td>`).join('');
+        return `<tr><td><strong>${esc(a.nickname || a.id)}</strong><p class="small muted">${esc(a.id.slice(0, 8))}</p></td>` +
+          `<td class="r"><strong>${number(a.credits.remain)}</strong></td>${cells}` +
+          `${showNext ? `<td class="small">${e.next_end ? date(e.next_end) : '—'}</td>` : ''}</tr>`;
+      }).join('');
+    }).join('');
+    list.innerHTML = `<div class="table-wrap"><table><thead>${header}</thead><tbody>${body}</tbody></table></div>`;
+  }
+
+  const renderers={overview,providers:services,accounts,credits:creditsPage,tasks,schedules:tasks,runs:tasks,usage,logs,keys:keyPage,migration,settings};
   async function renderCurrent(generation,refreshProviders=false,showLoading=true){
     const render=renderers[state.route];
     if(showLoading)showRouteLoading();

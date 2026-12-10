@@ -785,6 +785,32 @@ func (e *Engine) record(ctx context.Context, id string, t Task, stage Stage, fn 
 	}
 	return o, err
 }
+// uncertainRetryAfter 是「结果未知」任务允许自愈重试的最短等待。
+//
+// 为什么需要它：写操作提交后拿不到回执时任务被标成 uncertain，而 runTask 在
+// Inspect 之后看到 uncertain 就无条件返回，任务会被永久钉死（生产账号 07936b1e
+// 每次 2 秒返回「结果未知」，永远不会真正签到）。
+//
+// 为什么不能更激进：Inspect 说 ready 并不证明上次提交没生效——状态查询可能延迟
+// 或走缓存。TestMutationResponseCannotSubstituteForVerification 锁住的正是这条。
+// 15 分钟足够覆盖常见的状态刷新延迟，同时让真正卡死的任务在下一次计划运行自愈。
+const uncertainRetryAfter = 15 * time.Minute
+
+// uncertainAge 返回某个 uncertain 键已经存在多久，以及这条记录是否带时间戳。
+//
+// hasStamp=false 表示这是旧数据（v1 时代没有 UncertainAt）。那种记录**不允许**
+// 自愈：v1 没有 attempt/receipt 绑定，无法判断当时到底提交没提交，重放就是
+// 重复提交（TestV1AcceptedStageAndCompletionCacheRequireReconciliation 锁住这条）。
+func (e *Engine) uncertainAge(key string) (time.Duration, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	at, ok := e.state.UncertainAt[key]
+	if !ok || at.IsZero() {
+		return 0, false
+	}
+	return time.Since(at), true
+}
+
 func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Status, error) {
 	key := taskKey(t)
 	e.mu.Lock()
@@ -828,7 +854,39 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 		return e.confirm(id, key, t)
 	}
 	if uncertain {
-		return StatusUncertain, ErrUncertain
+		// 2026-12-10：这里原来无条件返回 Uncertain，任务会被永久钉死——生产账号
+		// 07936b1e 每次 2 秒返回「结果未知」，永远不会真正签到。
+		//
+		// 但**不能**因为 Inspect 说 ready 就重放：写操作可能已经生效，只是状态
+		// 查询有延迟或缓存（TestMutationResponseCannotSubstituteForVerification
+		// 锁住的正是这条）。安全的重试必须同时满足：
+		//   1. Inspect 的权威读回说「还没做」（ready / claimable）
+		//   2. 距上一次提交已经超过 uncertainRetryAfter
+		// 时间窗口是必要的：它排除了「刚提交、状态还没刷新」这种最常见的情况，
+		// 只处理真正卡死（进程重启、批次换过、上游丢失）的任务。
+		if o.Phase == "ready" || o.Phase == "claimable" {
+			age, stamped := e.uncertainAge(key)
+			if stamped && age >= uncertainRetryAfter {
+				e.mu.Lock()
+				clearErr := e.commit(func(s *persisted) {
+					delete(s.Uncertain, key)
+					delete(s.UncertainAt, key)
+					delete(s.PendingTasks, key)
+					delete(s.Receipts, key)
+					delete(s.Attempts, key)
+				})
+				e.mu.Unlock()
+				if clearErr != nil {
+					return StatusFailed, clearErr
+				}
+				uncertain = false
+				t.PendingVerification = false
+			} else {
+				return StatusUncertain, ErrUncertain
+			}
+		} else {
+			return StatusUncertain, ErrUncertain
+		}
 	}
 	if t.ManualOnly || o.Phase == "manual" {
 		return StatusManual, nil
@@ -893,6 +951,10 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 			}
 			err = e.commit(func(s *persisted) {
 				s.Uncertain[key] = stage
+				if s.UncertainAt == nil {
+					s.UncertainAt = map[string]time.Time{}
+				}
+				s.UncertainAt[key] = time.Now().UTC()
 				if s.Attempts == nil {
 					s.Attempts = map[string]actionReceipt{}
 				}
@@ -916,6 +978,7 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 				e.mu.Lock()
 				err = e.commit(func(s *persisted) {
 					delete(s.Uncertain, key)
+					delete(s.UncertainAt, key)
 					delete(s.PendingTasks, key)
 					delete(s.Receipts, key)
 					delete(s.Attempts, key)
@@ -1009,6 +1072,7 @@ func (e *Engine) confirm(id, key string, t Task) (Status, error) {
 			s.Work[id] = work
 		}
 		delete(s.Uncertain, key)
+		delete(s.UncertainAt, key)
 		delete(s.PendingTasks, key)
 		delete(s.Receipts, key)
 		delete(s.Attempts, key)

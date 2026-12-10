@@ -14,6 +14,10 @@ type persisted struct {
 	Runs                     []Run                    `json:"runs"`
 	Completed                map[string]time.Time     `json:"completed"`
 	Uncertain                map[string]Stage         `json:"uncertain"`
+	// UncertainAt 记录每个 uncertain 键的写入时刻。用来给「结果未知」加一个
+	// 自愈窗口：没有它，一条残留记录会把任务永久钉死（生产 07936b1e）。
+	// 旧数据没有这个字段，按「已过期」处理——那种记录本来就没有可核对的时间锚点。
+	UncertainAt              map[string]time.Time     `json:"uncertain_at,omitempty"`
 	PendingTasks             map[string]Task          `json:"pending_tasks,omitempty"`
 	Receipts                 map[string]actionReceipt `json:"receipts,omitempty"`
 	LegacyCompleted          map[string]time.Time     `json:"legacy_completed,omitempty"`

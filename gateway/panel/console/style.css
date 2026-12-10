@@ -285,3 +285,48 @@ tr.plan-paused td:nth-child(5),tr.plan-paused td:nth-child(6){color:var(--text)}
 .ov-links a{color:var(--accent)}
 @media(max-width:700px){.ov-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:1px}.ov-metric{padding:14px 15px}.ov-v b{font-size:23px}.ov-pairs{grid-template-columns:1fr;gap:16px}.ov-panel{padding:17px 18px}.ov-cells{grid-template-columns:1fr}.ov-big span{font-size:28px}.ov-links{gap:16px}}
 @media(max-width:520px){.provider-credit{align-items:flex-start;flex-direction:column;gap:4px}.provider-credit b{text-align:left}.provider-credit-inline{align-items:flex-start;gap:4px 8px}}
+
+/* ══ 积分详情页 ═══════════════════════════════════════════════════════
+ * 移植自旧版 panel/src/credits.css：顶部三张卡复用 .metric 排版，分档条
+ * 沿用「色块 + 宽度百分比 + 百分比文字」，颜色按紧迫度递进。
+ * 为什么单开一页：总览只给一个临期合计，看不到「哪天、哪个号、多少分要作废」。
+ */
+.exp-hd{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:16px}
+.exp-hd .metric{margin:0;padding:16px 18px;border:1px solid var(--line);border-radius:10px;background:var(--surface);min-width:0}
+.exp-hd .metric .k{font-size:12.5px;color:var(--muted)}
+.exp-hd .metric .v{display:flex;align-items:baseline;gap:6px;margin:6px 0 4px}
+.exp-hd .metric .v b{font:600 26px/1.15 Bahnschrift,DengXian,sans-serif;font-variant-numeric:tabular-nums}
+.exp-hd .metric .v small{font-size:12px;color:var(--muted)}
+.exp-hd .metric .s{font-size:12px;color:var(--muted)}
+.exp-hd .metric .s.warn{color:var(--warn)}
+
+.exp-bars{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:18px}
+.exp-bar{padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:var(--surface);min-width:0}
+.exp-bar-h{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--muted)}
+.exp-bar-h b{margin-left:auto;font:600 15px/1 Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--text)}
+.exp-bar-t{height:5px;margin-top:9px;background:var(--soft);border-radius:3px;overflow:hidden}
+.exp-bar-t i{display:block;height:100%;background:var(--muted);border-radius:3px;transition:width .3s}
+.exp-bar-s{margin-top:6px;font-size:11.5px;color:var(--muted);font-family:Consolas,monospace}
+/* 紧迫度配色：1/3 天最急，7 天次之，30 天提示，不会过期用主色。 */
+.exp-bar.e .exp-bar-t i{background:var(--warn)}
+.exp-bar.w .exp-bar-t i{background:#c98a2e}
+.exp-bar.a .exp-bar-t i{background:var(--accent)}
+.exp-bar.ok .exp-bar-t i{background:var(--accent)}
+.exp-bar.e .exp-bar-h b{color:var(--warn)}
+.exp-bar.w .exp-bar-h b{color:#c98a2e}
+:root[data-theme=dark] .exp-bar.w .exp-bar-t i{background:#d9a95c}
+:root[data-theme=dark] .exp-bar.w .exp-bar-h b{color:#d9a95c}
+
+#credits-list table{width:100%;border-collapse:collapse;font-size:13px}
+#credits-list th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+#credits-list th.r,#credits-list td.r{text-align:right;font-variant-numeric:tabular-nums}
+#credits-list td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+#credits-list tr.group td{background:var(--soft);font-weight:600;color:var(--text);padding:8px 10px}
+#credits-list tr.group .small{font-weight:400}
+
+@media(max-width:700px){
+  .exp-hd{grid-template-columns:1fr;gap:10px}
+  .exp-bars{grid-template-columns:1fr}
+  #credits-list table{font-size:12.5px}
+  #credits-list th,#credits-list td{padding:8px 6px}
+}
