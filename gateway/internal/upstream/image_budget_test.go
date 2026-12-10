@@ -233,3 +233,53 @@ func TestShrinkOnlyImagesBody(t *testing.T) {
 		t.Fatalf("still over budget: %d", len(got))
 	}
 }
+
+// TestShrinkNarraForkImageSession 复现真实故障：NarraFork（Anthropic /v1/messages）
+// 的图像处理会话反复 Read 调试图，历史里累积 30+ 张 base64 图片。转换到 chat
+// 形态后它们是 image_url + data URI，必须能被裁剪掉——否则每轮都上传几十 MB。
+func TestShrinkNarraForkImageSession(t *testing.T) {
+	// 36 张图，每张约 800KB（真实实测 21.2MB 原始 / 28.2MB base64）。
+	const images, imgLen = 36, 800_000
+	body := chatBodyWithImages(images, imgLen)
+	if len(body) < 25_000_000 {
+		t.Fatalf("fixture too small to be realistic: %d", len(body))
+	}
+
+	// 出站预算 8MB（生产采用的激进裁剪）。
+	const budget = 8 << 20
+	got := ShrinkOutboundImages(body, budget)
+	if len(got) > budget {
+		t.Fatalf("still over budget: %d > %d", len(got), budget)
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal(got, &obj); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := obj["messages"].([]any)
+
+	// 最新一张必须保留：模型真正要看的是它。
+	last, _ := msgs[len(msgs)-1].(map[string]any)
+	lparts, _ := last["content"].([]any)
+	kept := false
+	for _, p := range lparts {
+		if isImagePart(p) {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatal("newest image must survive aggressive shrinking")
+	}
+
+	// 早期图片必须被替换成文本占位，且消息条数不变（配对结构不动）。
+	if len(msgs) != images {
+		t.Fatalf("message count changed: %d != %d", len(msgs), images)
+	}
+	first, _ := msgs[0].(map[string]any)
+	fparts, _ := first["content"].([]any)
+	for _, p := range fparts {
+		if isImagePart(p) {
+			t.Fatal("oldest image must be dropped first")
+		}
+	}
+}

@@ -1541,8 +1541,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		bodyReadAt = original
 	}
 	if int64(len(body)) > limit {
+		// 说明这是「网关接不接收」的入站边界，不是上游限制；并给出两个真实可行的
+		// 处置方式。出站裁剪（图片）只在请求被接进来之后才会发生，所以撞到这条
+		// 线时裁剪帮不上忙——把这一点讲清楚，避免用户以为「网关本该自动压缩」。
 		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "request_body_too_large",
-			fmt.Sprintf("请求体超过 %d MB 上限：请压缩内容或调大 server.max_body_mb 配置后重试", limit>>20))
+			fmt.Sprintf("请求体超过网关入站上限 %d MB（server.max_body_mb）。这是接收边界，出站裁剪发生在收下之后；"+
+				"请压缩会话历史/图片，或在面板「工作区设置 → 请求体上限」调大该值后重试", limit>>20))
 		return
 	}
 	// 调试开关：设置 WB2A_DUMP_REQ 即把上游侧收到的原始请求体落盘，供离线二分定位指纹命中行。

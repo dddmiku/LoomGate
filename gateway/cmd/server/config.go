@@ -275,13 +275,22 @@ func Default() *Config {
 	}
 	c.Cooldown.SoftRate = "600s"
 	c.Cooldown.SoftRateMax = "2h"
-	// 请求体上限默认 32MB。8MB 对真实 Codex 长历史偏小：responses_lite 会话会把
-	// 历史里每次 view_image 的截图原样重传，实测 471 条会话即 8.62MB（27 张图占
-	// 7.53MB），8MB 会在网关自身前置 413，且 0 次上游调用。入站放宽到 32MB，
-	// 出站仍由 OutboundImageBudgetMB（默认 7MB）裁剪到上游可接受体积。
-	c.Server.MaxBodyMB = 32
-	// 出站预算默认 7MB：留在网关 8MB 入站边界之内；调整入站上限时须同步复核本值。
-	c.Server.OutboundImageBudgetMB = 7
+	// 请求体上限默认 64MB。这个值是「网关愿不愿意收下」的边界，不是「上游能收
+	// 多大」——后者由 OutboundImageBudgetMB 在出站时裁剪保证。
+	//
+	// 为什么从 32MB 提到 64MB：Codex 的 responses_lite 会把历史里每次 view_image
+	// 的截图以 base64 原样重传，且不随轮次衰减。实测生产日志 read=22s 配
+	// in=154K tokens 就是铁证——154K 纯文本只有几百 KB，传 22 秒说明 body 里
+	// 塞了几十 MB 的 base64 图片。32MB 会被入站直接拒，出站裁剪完全没机会执行。
+	c.Server.MaxBodyMB = 64
+	// 出站预算默认 8MB：这是「真正发给上游」的体积上限，与入站接收上限是两件事。
+	//
+	// 为什么是 8MB 而不是接近入站上限：图片按「张」计费但字节差异可达 25 倍
+	// （102 B/token 到 1042 B/token），历史截图不随轮次衰减。实测一个图像处理
+	// 会话累计 Read 了 36 张调试图（原始 21.2MB，base64 后 28.2MB），若原样重传
+	// 每轮都要上传 28MB——慢、贵，且一旦入站上限收紧就 413。
+	// 8MB 能保住最近几张图（模型真正要看的），把早期历史替换成占位文本。
+	c.Server.OutboundImageBudgetMB = 8
 	// 仅供已退役字段的兼容校验，不参与运行时用量处理。
 	c.Server.InputTokenScale = 1
 	c.Features.ReasoningLoopGuard = true
@@ -560,6 +569,17 @@ func (c *Config) normalize() error {
 	// 大请求又被静默 413——不如 fail fast 提示显式配大上限。
 	if c.Server.MaxBodyMB <= 0 {
 		return fmt.Errorf("server.max_body_mb: %d 非法（需为正整数，单位 MB）", c.Server.MaxBodyMB)
+	}
+	// 出站预算必须明显小于入站上限，否则裁剪阈值永远达不到——请求要么在入站
+	// 被 413 拒掉，要么原样怼给上游，ShrinkOutboundImages 一次都不会执行。
+	// 允许相等会让「网关会压缩」这个承诺彻底落空，所以直接拒绝。
+	if c.Server.OutboundImageBudgetMB <= 0 {
+		return fmt.Errorf("server.outbound_image_budget_mb: %d 非法（需为正整数，单位 MB）",
+			c.Server.OutboundImageBudgetMB)
+	}
+	if c.Server.OutboundImageBudgetMB >= c.Server.MaxBodyMB {
+		return fmt.Errorf("server.outbound_image_budget_mb (%d) 必须小于 server.max_body_mb (%d)，"+
+			"否则出站裁剪永远不会触发", c.Server.OutboundImageBudgetMB, c.Server.MaxBodyMB)
 	}
 	// 显式拒绝 NaN：它与上下界的大小比较均为 false。
 	if math.IsNaN(c.Server.InputTokenScale) || math.IsInf(c.Server.InputTokenScale, 0) ||

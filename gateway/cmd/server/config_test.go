@@ -567,14 +567,33 @@ func TestBadSessionTTL(t *testing.T) {
 	}
 }
 
-// TestMaxBodyDefault 默认 max_body_mb=32。
+// TestMaxBodyDefault 默认 max_body_mb=64（入站接收上限）。
+// 出站预算另由 outbound_image_budget_mb 控制，必须显著更小，否则裁剪不触发。
 func TestMaxBodyDefault(t *testing.T) {
 	c := Default()
 	if err := c.normalize(); err != nil {
 		t.Fatalf("normalize: %v", err)
 	}
-	if c.Server.MaxBodyMB != 32 {
-		t.Errorf("max_body_mb=%d want 32", c.Server.MaxBodyMB)
+	if c.Server.MaxBodyMB != 64 {
+		t.Errorf("max_body_mb=%d want 64", c.Server.MaxBodyMB)
+	}
+	if c.Server.OutboundImageBudgetMB != 8 {
+		t.Errorf("outbound_image_budget_mb=%d want 8", c.Server.OutboundImageBudgetMB)
+	}
+}
+
+// TestOutboundBudgetMustBeSmallerThanInbound 出站预算 >= 入站上限时拒绝启动：
+// 那种组合下 ShrinkOutboundImages 永远不会触发，等于关掉裁剪链路。
+func TestOutboundBudgetMustBeSmallerThanInbound(t *testing.T) {
+	c := Default()
+	c.Server.MaxBodyMB = 32
+	c.Server.OutboundImageBudgetMB = 32
+	if err := c.normalize(); err == nil {
+		t.Fatal("equal inbound/outbound budgets must be rejected")
+	}
+	c.Server.OutboundImageBudgetMB = 30
+	if err := c.normalize(); err != nil {
+		t.Fatalf("30 < 32 must be accepted: %v", err)
 	}
 }
 
