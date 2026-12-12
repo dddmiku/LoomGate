@@ -161,6 +161,13 @@ func (e *Error) Error() string {
 // 服务端故障，也就不知道该等一会儿、充钱还是重登。原始报文仍然不落盘
 // （可能带 token/链接），只暴露这个可行动的类别。
 func (e *Error) TaskFailure() (string, *int) {
+	// A plain HTTP 401 need not contain the session-dead business code. Keep
+	// task diagnostics actionable without changing pool policy or replaying an
+	// unknown refresh. Proxy/WAF classifications retain their distinct meaning.
+	if e.Status == http.StatusUnauthorized && (e.Kind == ErrClient || e.Kind == ErrSessionDead) {
+		status := e.Status
+		return "authentication_required", &status
+	}
 	switch e.Kind {
 	case ErrHardCredit:
 		return "operation_not_eligible", nil
@@ -168,6 +175,12 @@ func (e *Error) TaskFailure() (string, *int) {
 		return "provider_busy", nil
 	case ErrSessionDead:
 		return "authentication_required", nil
+	case ErrUpstreamGateway:
+		// An upstream proxy's HTML authorization page does not prove that
+		// the account session expired. Report its rejection and HTTP status
+		// without changing the established proxy classification or pool policy.
+		status := e.Status
+		return "provider_rejected", &status
 	default:
 		return "", nil
 	}

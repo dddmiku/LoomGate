@@ -101,9 +101,28 @@ func (c *Client) TaskBuddy(ctx context.Context, a *auth.Auth) (*Buddy, error) {
 		return nil, nil
 	}
 	var buddy Buddy
-	if taskDecode(raw, &buddy, "id") != nil || buddy.ID <= 0 {
+	var fields map[string]json.RawMessage
+	if taskDecode(raw, &fields) != nil || json.Unmarshal(raw, &buddy) != nil {
 		return nil, errors.New("buddy_state_invalid")
 	}
+	// The growth profile exposes instance_id. Keep legacy id compatibility,
+	// but every supplied identity must be valid and describe the same Buddy.
+	var identity int64
+	for _, key := range []string{"instance_id", "id"} {
+		value, exists := fields[key]
+		if !exists {
+			continue
+		}
+		var id int64
+		if json.Unmarshal(value, &id) != nil || id <= 0 || identity != 0 && identity != id {
+			return nil, errors.New("buddy_state_invalid")
+		}
+		identity = id
+	}
+	if identity == 0 {
+		return nil, errors.New("buddy_state_invalid")
+	}
+	buddy.ID = identity
 	return &buddy, nil
 }
 func (c *Client) TaskTravel(ctx context.Context, a *auth.Auth) (TravelState, error) {

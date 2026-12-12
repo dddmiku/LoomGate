@@ -66,6 +66,14 @@ func (c *TaskClient) post(ctx context.Context, a *auth.Auth, path string, body a
 	if json.Unmarshal(raw, &data) != nil || data == nil {
 		return nil, errors.New("trae_task_schema_invalid")
 	}
+	// The read-only entitlement endpoint also returns an unwrapped billing
+	// snapshot without a business code. Credits still validates the complete
+	// snapshot; status and claim must always carry an explicit business code.
+	if _, hasCode := data["code"]; !hasCode && path == entUsagePath {
+		if billing, ok := data["is_credits_billing"].(bool); ok && billing {
+			return data, nil
+		}
+	}
 	code, ok := asFloat(data["code"])
 	if !ok || math.IsNaN(code) || math.IsInf(code, 0) {
 		return nil, errors.New("trae_task_code_missing")
@@ -117,6 +125,17 @@ func (c *TaskClient) Credits(ctx context.Context, a *auth.Auth) (Credits, error)
 	if err != nil {
 		return Credits{}, err
 	}
+	// Legacy code=0 snapshots omit both mode flags. When a mode is supplied,
+	// require the observed credit-only contract before using numeric amounts.
+	_, hasCreditMode := data["is_credits_billing"]
+	_, hasDollarMode := data["is_dollar_usage_billing"]
+	if hasCreditMode || hasDollarMode {
+		creditMode, creditOK := data["is_credits_billing"].(bool)
+		dollarMode, dollarOK := data["is_dollar_usage_billing"].(bool)
+		if !creditOK || !creditMode || !dollarOK || dollarMode {
+			return Credits{}, errors.New("trae_credit_billing_invalid")
+		}
+	}
 	summary, ok := data["usage_summary"].(map[string]any)
 	if !ok {
 		return Credits{}, errors.New("trae_credit_summary_missing")
@@ -136,17 +155,103 @@ func (c *TaskClient) Credits(ctx context.Context, a *auth.Auth) (Credits, error)
 		if !ok {
 			return Credits{}, errors.New("trae_credit_pack_invalid")
 		}
+		credit, err := taskCreditEntitlement(pack)
+		if err != nil {
+			return Credits{}, err
+		}
+		if !credit {
+			continue
+		}
 		parsed, err := strictCreditPack(pack)
 		if err != nil {
 			return Credits{}, err
 		}
 		result.Packs = append(result.Packs, parsed)
 	}
+	if result.Remaining > 0 && len(result.Packs) == 0 {
+		return Credits{}, errors.New("trae_credit_packs_missing")
+	}
 	return result, nil
 }
 
 func validTaskCredits(n float64) bool {
 	return !math.IsNaN(n) && !math.IsInf(n, 0) && n >= 0 && n < float64(math.MaxInt64)
+}
+
+// Only the observed, explicitly typed feature subscription can be omitted from
+// credit buckets. Unknown types and conflicting credit/subscription shapes must
+// not turn an incomplete snapshot into a successful zero-expiry refresh.
+func taskCreditEntitlement(pack map[string]any) (bool, error) {
+	invalid := errors.New("trae_credit_pack_invalid")
+	base, ok := pack["entitlement_base_info"].(map[string]any)
+	if !ok {
+		return false, invalid
+	}
+	extra, ok := base["product_extra"].(map[string]any)
+	if !ok {
+		return false, invalid
+	}
+	rawType, typed := base["product_type"]
+	_, hasSubscription := extra["subscription_extra"]
+	if !typed {
+		if hasSubscription {
+			return false, invalid
+		}
+		return true, nil // Earlier credit snapshots omit the product type.
+	}
+	kind, ok := asFloat(rawType)
+	if !ok || kind != 0 && kind != 2 {
+		return false, invalid
+	}
+	if kind == 2 {
+		if hasSubscription {
+			return false, invalid
+		}
+		return true, nil
+	}
+	subscription, ok := extra["subscription_extra"].(map[string]any)
+	if !ok || len(extra) != 1 {
+		return false, invalid
+	}
+	quota, ok := subscription["quota"].(map[string]any)
+	if !ok || !taskSubscriptionQuota(quota) {
+		return false, invalid
+	}
+	if rawQuota, exists := base["quota"]; exists {
+		quota, ok := rawQuota.(map[string]any)
+		if !ok || !taskSubscriptionQuota(quota) {
+			return false, invalid
+		}
+	}
+	usage, ok := pack["usage"].(map[string]any)
+	if !ok || len(usage) != 0 {
+		return false, invalid
+	}
+	if _, err := taskCreditPackEnd(pack, base); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func taskSubscriptionQuota(quota map[string]any) bool {
+	feature := false
+	for key, raw := range quota {
+		switch key {
+		case "enable_solo_agent", "enable_solo_builder", "enable_solo_coder", "enable_solo_lite", "enable_solo_web", "no_bonus_quota":
+			if _, ok := raw.(bool); !ok {
+				return false
+			}
+			feature = true
+		case "solo_agent_parallel_limit":
+			n, ok := asFloat(raw)
+			if !ok || !validTaskCredits(n) || math.Trunc(n) != n {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return feature
 }
 
 // These raw fields are the observed entitlement contract, rather than the
@@ -185,6 +290,19 @@ func strictCreditPack(pack map[string]any) (CreditPack, error) {
 			return CreditPack{}, invalid
 		}
 	}
+	stamp, err := taskCreditPackEnd(pack, base)
+	if err != nil {
+		return CreditPack{}, err
+	}
+	parsed := parseCreditPack(pack)
+	parsed.Limit = limit
+	parsed.Remaining = math.Max(0, limit-used)
+	parsed.EndTime = stamp
+	return parsed, nil
+}
+
+func taskCreditPackEnd(pack, base map[string]any) (int64, error) {
+	invalid := errors.New("trae_credit_pack_invalid")
 	// end_time=0 plus top-level expire_time is another observed shape. Explicit
 	// zero with no fallback means no expiry; omitted or malformed time is unknown.
 	end, hasEnd := base["end_time"]
@@ -198,28 +316,25 @@ func strictCreditPack(pack map[string]any) (CreditPack, error) {
 	}
 	var stamp int64
 	if hasEnd {
+		var ok bool
 		stamp, ok = validTime(end)
 		if !ok {
-			return CreditPack{}, invalid
+			return 0, invalid
 		}
 	}
 	if hasFallback {
 		f, good := validTime(fallback)
 		if !good {
-			return CreditPack{}, invalid
+			return 0, invalid
 		}
 		if stamp == 0 {
 			stamp = f
 		}
 	}
 	if !hasEnd && !hasFallback {
-		return CreditPack{}, invalid
+		return 0, invalid
 	}
-	parsed := parseCreditPack(pack)
-	parsed.Limit = limit
-	parsed.Remaining = math.Max(0, limit-used)
-	parsed.EndTime = stamp
-	return parsed, nil
+	return stamp, nil
 }
 
 // TaskExpiry validates a complete snapshot before the pool adopts any part of

@@ -139,6 +139,23 @@ func (p *Provider) WeeklyCredits(ctx context.Context, id, period string) (Weekly
 	if session.Identity != nil && session.Identity.ExpiresAt > time.Now().Unix()+30 {
 		readToken = session.Identity.AccessToken
 	}
+	receipt, err := p.readWeeklyCredits(ctx, readToken, period, start, end)
+	var rejected *ActivityError
+	if !errors.As(err, &rejected) || rejected.Kind != "authentication_required" {
+		return receipt, err
+	}
+	// Pending and previous-week tasks may only read back their original grant.
+	// Renew the rejected read credential without entering the activation path.
+	renewed, err := p.prepareActivityIdentity(ctx, id, false, readToken)
+	if err != nil {
+		return WeeklyReceipt{}, err
+	}
+	// Restart pagination with the replacement credential, with one recovery
+	// budget for the whole scan. A second rejection must not rotate again.
+	return p.readWeeklyCredits(ctx, renewed.AccessToken, period, start, end)
+}
+
+func (p *Provider) readWeeklyCredits(ctx context.Context, readToken, period string, start, end time.Time) (WeeklyReceipt, error) {
 	cursor := ""
 	seen := map[string]bool{}
 	for page := 0; page < 5; page++ {
@@ -159,7 +176,7 @@ func (p *Provider) WeeklyCredits(ctx context.Context, id, period string) (Weekly
 			} `json:"entries"`
 			Next string `json:"next_page_token"`
 		}
-		if err = p.activityRequest(ctx, readToken, http.MethodGet, weeklyLedgerPath+"?"+query.Encode(), nil, &data); err != nil {
+		if err := p.activityRequest(ctx, readToken, http.MethodGet, weeklyLedgerPath+"?"+query.Encode(), nil, &data); err != nil {
 			return WeeklyReceipt{}, err
 		}
 		if data.Entries == nil || len(*data.Entries) > 100 {
@@ -191,7 +208,7 @@ func (p *Provider) WeeklyCredits(ctx context.Context, id, period string) (Weekly
 // prepareActivityIdentity rotates the one canonical refresh token under the
 // same durable CAS intent used by model refresh. It never duplicates a refresh
 // token into a second credential store or replays an uncertain exchange.
-func (p *Provider) prepareActivityIdentity(ctx context.Context, id string, agentOnly bool) (stored, error) {
+func (p *Provider) prepareActivityIdentity(ctx context.Context, id string, agentOnly bool, rejectedToken string) (stored, error) {
 	a, session, err := p.loadSession(id)
 	if err != nil {
 		return stored{}, err
@@ -199,7 +216,7 @@ func (p *Provider) prepareActivityIdentity(ctx context.Context, id string, agent
 	if !isDeviceID(session.DeviceID) {
 		return stored{}, &ActivityError{Kind: "authentication_required"}
 	}
-	if !agentOnly && session.Identity != nil && session.Identity.AccessToken != "" && session.Identity.ExpiresAt > time.Now().Unix()+60 {
+	if !agentOnly && session.Identity != nil && session.Identity.AccessToken != "" && session.Identity.ExpiresAt > time.Now().Unix()+60 && authorizationValue(session.Identity.AccessToken) != authorizationValue(rejectedToken) {
 		return stored{AccessToken: session.Identity.AccessToken, DeviceID: session.DeviceID, ExpiresAt: session.Identity.ExpiresAt}, nil
 	}
 	if session.RefreshToken == "" {
@@ -273,7 +290,7 @@ func (p *Provider) ActivateWeekly(ctx context.Context, id, period string) error 
 	if period != ActivityWeek(time.Now()) {
 		return errors.New("autoclaw_activity_period_expired")
 	}
-	session, err := p.prepareActivityIdentity(ctx, id, false)
+	session, err := p.prepareActivityIdentity(ctx, id, false, "")
 	if err != nil {
 		return err
 	}
@@ -286,13 +303,19 @@ func (p *Provider) ActivateWeekly(ctx context.Context, id, period string) error 
 	if receipt.Found {
 		return nil
 	}
+	// The ledger read may have recovered a rejected identity. Use the latest
+	// persisted credential rather than the snapshot taken before that read.
+	session, err = p.prepareActivityIdentity(ctx, id, false, "")
+	if err != nil {
+		return err
+	}
 	err = p.activityRequest(ctx, session.AccessToken, http.MethodPost, loginInitializePath, map[string]string{"source_id": "autoclaw", "device_id": session.DeviceID}, nil)
 	var rejected *ActivityError
 	if errors.As(err, &rejected) && rejected.Code == 410000 {
 		// An explicit authentication refusal did not initialize the account.
 		// Recover the identity using the latest canonical token, not the token
 		// already consumed by the preceding exchange. Never retry an unknown POST.
-		session, err = p.prepareActivityIdentity(ctx, id, true)
+		session, err = p.prepareActivityIdentity(ctx, id, true, "")
 		if err != nil {
 			return err
 		}
@@ -302,6 +325,10 @@ func (p *Provider) ActivateWeekly(ctx context.Context, id, period string) error 
 		}
 		if receipt.Found {
 			return nil
+		}
+		session, err = p.prepareActivityIdentity(ctx, id, false, "")
+		if err != nil {
+			return err
 		}
 		err = p.activityRequest(ctx, session.AccessToken, http.MethodPost, loginInitializePath, map[string]string{"source_id": "autoclaw", "device_id": session.DeviceID}, nil)
 	}
