@@ -6,12 +6,12 @@ package taskproviders
 // 计划里既看不出各自签了几个，也没法分开定时。这里按账号 realm 把同一个
 // 实现注册成两条任务（checkin / checkin-global），任务列表天然分开。
 //
-// 结果口径：已签到（done）算「无需操作」，不算成功也不算失败；只有真正
-// 提交并复核通过的才算「成功」。这个区分在统计行里单独计数。
+// 已签到（done）表示目标状态已达成，统计为成功且不重复提交。
 
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"workbuddy2api/internal/auth"
 	"workbuddy2api/internal/taskengine"
@@ -26,7 +26,7 @@ type checkinRealm struct {
 }
 
 var checkinRealms = []checkinRealm{
-	{realm: "cn", key: "checkin", name: "每日签到（国内）"},
+	{realm: "cn", key: "checkin", name: "cn每日签到"},
 	{realm: "global", key: "checkin-global", name: "每日签到（国际）"},
 }
 
@@ -51,7 +51,7 @@ func newCheckinRealmModule(a *Accounts, r checkinRealm) (Module, error) {
 			definition: taskengine.Definition{
 				Key:         r.key,
 				Name:        r.name,
-				Description: "检查官方签到状态，执行后再次读取服务端状态。已签到的账号记为无需操作。",
+				Description: "仅执行对应区域的 WorkBuddy 账号签到，并读取官方状态复核；已签到记为成功，不重复提交。",
 				OncePerDay:  true,
 				SideEffect:  true,
 				Stages:      []taskengine.Stage{taskengine.StageInspect, taskengine.StageExecute, taskengine.StageVerify},
@@ -76,7 +76,22 @@ type checkinModule struct {
 }
 
 func (m *checkinModule) matches(a *auth.Auth) bool {
-	return a != nil && a.Realm() == m.realm
+	if a == nil || !a.IsWorkBuddy() || a.Realm() != m.realm {
+		return false
+	}
+	// Realm() also reflects the global routing switch. Check the original
+	// account identity so disabling that route cannot enroll Global accounts
+	// in CN check-in. An international domain must not be routed as CN either.
+	original := auth.ResolveRealm(a.RealmStored(), a.Domain)
+	return strings.EqualFold(strings.TrimSpace(original), m.realm) &&
+		(m.realm != auth.RealmCN || auth.ResolveRealm("", a.Domain) != auth.RealmGlobal)
+}
+
+func (m *checkinModule) Discover(ctx context.Context, a *auth.Auth) ([]taskengine.Definition, error) {
+	if !m.matches(a) {
+		return nil, ctx.Err()
+	}
+	return m.moduleBase.Discover(ctx, a)
 }
 
 func (m *checkinModule) Inspect(ctx context.Context, a *auth.Auth, t taskengine.Task) (taskengine.Observation, error) {

@@ -91,6 +91,24 @@ test('an unread catalog never widens a scope-less run to every account', async (
   assert.deepEqual([...task.account_ids], [], '目录读不到时必须返回空范围，而不是全部账号');
 });
 
+test('CN checkin plan offers only CN accounts without rewriting its saved scope', async () => {
+  const start = source.indexOf('  async function openPlanEditor(plan){');
+  const body = source.slice(start, source.indexOf('\n  }\n', start) + 5);
+  let ui;
+  const rows = [{id:'cn',realm:'cn'}, {id:'global',realm:'global'}, {id:'trae',realm:'trae'}];
+  const context = {state:{providers:[]}, LoomPlanEditor:{open:async value=>{ui=value;}},
+    accountsFor:async()=>rows};
+  for(const name of ['esc','options','cleanSchedule','openDialog','closeDialog','toast','api','mutate','verifySchedule','updatePlanRow'])context[name]=()=>{};
+  vm.createContext(context);
+  vm.runInContext(body+'\nthis.openPlanEditor=openPlanEditor;',context);
+  const plan={provider_id:'workbuddy',task_key:'checkin',account_ids:['cn','global'],hours:[8],minute:12};
+  await context.openPlanEditor(plan);
+  assert.deepEqual((await ui.accountsFor('workbuddy')).map(a=>a.id),['cn']);
+  assert.deepEqual(plan.account_ids,['cn','global']);
+  await context.openPlanEditor({...plan,task_key:'balance'});
+  assert.deepEqual((await ui.accountsFor('workbuddy')).map(a=>a.id),['cn','global','trae']);
+});
+
 // 首页必须回到旧版结构：指标卡 + 账号池/积分两块面板。用户明确否定了
 // 「需要关注 / 最近执行」那种时间线，因为看不懂也找不到重点。
 test('the overview renders legacy-style metric cards and two panels', () => {

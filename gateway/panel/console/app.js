@@ -30,6 +30,8 @@
   state.taskNames=loadTaskNames();
   function taskLabel(provider,realm,key){
     if(!key)return '全部任务';
+    // This stable task key always means WorkBuddy CN, including old saved plans.
+    if(provider==='workbuddy'&&key==='checkin')return 'cn每日签到';
     // 迁移计划用「模块/」前缀表达「该模块当前的全部任务」。没有它时计划页会显示成「全部任务」——那会把「成长中心这条流水线」误读成「所有服务的所有任务」，执行范围被描述得比真实的大得多。
     if(key.endsWith('/')){
       const module=key.slice(0,-1),names=state.taskNames;
@@ -795,7 +797,12 @@
   async function openPlanEditor(plan){
     await LoomPlanEditor.open({
       existing: plan, providers: state.providers, esc, options, cleanSchedule,
-      openDialog, closeDialog, toast, api, accountsFor, mutate, verifySchedule,
+      openDialog, closeDialog, toast, api,
+      accountsFor: async provider=>{
+        const rows=await accountsFor(provider);
+        return plan?.provider_id==='workbuddy'&&plan.task_key==='checkin'?rows.filter(a=>a.realm==='cn'):rows;
+      },
+      mutate, verifySchedule,
       after: updatePlanRow,
     });
   }

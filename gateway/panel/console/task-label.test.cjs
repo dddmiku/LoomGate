@@ -8,9 +8,9 @@ const {test} = require('node:test');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(__dirname + '/app.js', 'utf8');
-function seam(tasks) {
+function seam(tasks, names = new Map()) {
   const body = source.slice(source.indexOf('  function taskLabel('), source.indexOf('  const routes ='));
-  const context = {state: {taskNames: new Map(), tasks: tasks || []}};
+  const context = {state: {taskNames: names, tasks: tasks || []}};
   vm.createContext(context);
   vm.runInContext(body + '\nthis.taskLabel = taskLabel;', context);
   return context.taskLabel;
@@ -30,10 +30,20 @@ test('bare wildcard still reads 全部任务 and exact keys keep their names', (
   const label = seam();
   assert.equal(label('workbuddy', '', '*'), '全部任务');
   assert.equal(label('workbuddy', '', ''), '全部任务');
-  assert.equal(label('workbuddy', 'cn', 'checkin'), '每日签到');
+  assert.equal(label('workbuddy', 'cn', 'checkin'), 'cn每日签到');
   assert.equal(label('workbuddy', 'cn', 'keepalive'), '账号会话保活');
 });
 test('an unknown module prefix is shown as itself, never as 全部任务', () => {
   const label = seam();
   assert.equal(label('workbuddy', 'cn', 'future-module/'), 'future-module（全部任务）');
+});
+test('WorkBuddy CN checkin keeps its current name over stale browser names', () => {
+  const names = new Map([
+    ['workbuddy\u0000\u0000checkin', '每日签到'],
+    ['workbuddy\u0000cn\u0000checkin', '每日签到（国内）'],
+  ]);
+  const label = seam([{provider_id:'workbuddy',key:'checkin',name:'每日签到'}], names);
+  assert.equal(label('workbuddy', '', 'checkin'), 'cn每日签到');
+  assert.equal(label('workbuddy', 'cn', 'checkin'), 'cn每日签到');
+  assert.equal(label('trae', 'trae', 'checkin'), '每日签到');
 });
