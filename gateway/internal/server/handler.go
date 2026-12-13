@@ -2191,20 +2191,36 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				st.status = http.StatusBadRequest
 				return
 			}
-			// 上游代理层 HTML 授权页（APISIX / openresty 等）：2026-09-22 实测的形态是
-			// 风控收紧期间整域返回 401 HTML，几分钟后自行恢复。
+			// 上游代理层 HTML 授权页（APISIX / openresty 等）。
 			//
-			// 三件事都不能做：不把 HTML 回显给调用方（此前它落进 bad params 分支，
-			// 客户端只能看到一坨 `<html>`）；不罚账号（同一时段该账号刷新令牌后仍被拒，
-			// 说明拒绝发生在代理层而不是账号上）；不当作请求终态直接失败——它是**可重试**
-			// 的临时状态，回 503 让客户端稍后重试，与「无健康账号」同口径。
+			// 2026-09-22 曾把它当作「整域风控」：直接回 503 且不换号，理由是拒绝发生在
+			// 代理层、与账号无关。2026-12-13 生产数据推翻了这一假设：同一分钟里
+			// cn uid=d6b8b619 收到 401 HTML（last_success 停在两天前），而
+			// uid=a2689910 / 4e183777 正常 200。也就是说拒绝是**按账号**的，
+			// 「整域」判断让池里的健康号根本没被选中，调用方拿到的 503 只取决于
+			// 随机选中了哪个号（Chat 与 Responses 共用这条选号循环，故与协议无关）。
 			//
-			// 这里刻意不调 fail(acct.UID)：fail 会顺带解绑会话粘性，而拒绝是整域级别的、
-			// 与这个账号无关，解绑只会让下一轮无谓地重新选号。在途租约由函数出口的
-			// defer 释放，不依赖 fail。
+			// 现在的口径与渠道拒绝/内容审核一致：先换号再试（softRotate 上限）。
+			// 用 fail 而不是 releaseHeld：必须解绑会话粘性，否则下一轮又落回同一个
+			// 被拒的号，换号形同虚设。仍然不把 HTML 回显给调用方；也不把该形态
+			// 记成账号故障（代理页可能是临时风控），因此不调 NoteError。
 			if kind == upstream.ErrUpstreamGateway {
-				log.Printf("WARN: [服务] 上游返回网关页 uid=%s 状态=%d — upstream proxy rejected the request; account untouched",
-					logfmt.UID8(acct.UID), status)
+				if softRotate < h.cfg.MaxSoftRotations {
+					softRotate++
+					log.Printf("INFO: [服务] 上游返回网关页 — trying another account (%d/%d) uid=%s status=%d model=%s",
+						softRotate, h.cfg.MaxSoftRotations, logfmt.UID8(acct.UID), status, bareModel)
+					// 记下分类：换号把池子掏空后会走通用终止出口（acct==nil → break），
+					// 那里靠 lastErr 决定 code/文案；不记录就会退化成 no_healthy_account。
+					lastErr = &upstream.Error{Kind: kind, Status: status, Msg: string(respBody)}
+					fail(acct.UID)
+					continue
+				}
+				// 换号次数用尽：所有候选都被代理层拒绝。回 503 让客户端稍后重试，
+				// 不回显 HTML、不当作请求参数错误。
+				log.Printf("WARN: [服务] 上游返回网关页 — 换号 %d 次后仍被拒 uid=%s 状态=%d；"+
+					"按可重试处理",
+					softRotate, logfmt.UID8(acct.UID), status)
+				releaseHeld()
 				st.status = http.StatusServiceUnavailable
 				writeOpenAIError(w, http.StatusServiceUnavailable, "upstream_gateway_unavailable",
 					"upstream proxy temporarily refused the request (not an account or request problem); retry in a moment")
@@ -2644,8 +2660,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusTooManyRequests
 			code = "rate_limit_exceeded"
 			msg = "rate limited: all accounts are cooling down, please wait a moment and try again"
+		case upstream.ErrUpstreamGateway:
+			// 换号用尽后仍是代理层授权页：语义保持「可重试的网关拒绝」，
+			// 不要退化成 no_healthy_account（那会让人误以为池里没有健康号）。
+			// 不贴上游 HTML 原文——这里给固定可读文案，正文不外泄代理页。
+			code = "upstream_gateway_unavailable"
+			msg = "upstream proxy temporarily refused the request (not an account or request problem); retry in a moment"
 		}
-		if s := strings.TrimSpace(ue.Msg); s != "" {
+		if s := strings.TrimSpace(ue.Msg); s != "" && ue.Kind != upstream.ErrUpstreamGateway {
 			// 上游原文优先：透传 code/msg/requestId，不拼接本地前缀；仅抹掉令牌形态。
 			msg = upstream.RedactUpstreamDetail(s)
 		}
