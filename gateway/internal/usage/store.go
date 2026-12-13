@@ -905,6 +905,18 @@ func addDocument(base, delta document) document {
 		trimDayBuckets(current.Days)
 		current.DayModels = addDayModels(current.DayModels, add.DayModels)
 	}
+	// Trimming Record's local snapshot is insufficient: positive deltas do
+	// not delete old disk buckets. Bound the final merged document, including
+	// untouched/new keys, without changing any aggregate usage totals.
+	for _, record := range base.Keys {
+		if record != nil {
+			trimModelBuckets(record.Models)
+			for _, models := range record.DayModels {
+				trimModelBuckets(models)
+			}
+			trimDayModels(record.DayModels)
+		}
+	}
 	trimDayBuckets(base.Days)
 	return base
 }

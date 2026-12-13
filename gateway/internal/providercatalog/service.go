@@ -70,6 +70,7 @@ type AccountView struct {
 type CreditView struct {
 	Supported    bool       `json:"supported"`
 	Pending      bool       `json:"pending,omitempty"`
+	Stale        bool       `json:"stale,omitempty"` // Last good snapshot retained after a wallet refresh failed.
 	Remain       *int64     `json:"remain"`
 	Expiring     *int64     `json:"expiring"`
 	Expiry       any        `json:"expiry,omitempty"`
@@ -345,8 +346,14 @@ func (s *Service) creditTotals(ctx context.Context, rows []accountvault.Account,
 		}
 		seen++
 		c := credits[a.ID]
-		if c.Remain == nil {
-			if c.ErrorCode != "" && !c.Pending && c.ErrorCode != "credit_pending" {
+		// A failed expiry lookup can still yield a current wallet. Only the
+		// provider knows whether it had to reuse an older wallet snapshot.
+		if c.Pending {
+			unknown++
+			continue
+		}
+		if c.Stale || c.Remain == nil {
+			if c.Stale || c.ErrorCode != "" {
 				failed++
 			} else {
 				unknown++

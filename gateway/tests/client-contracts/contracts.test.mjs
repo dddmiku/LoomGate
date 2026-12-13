@@ -871,4 +871,34 @@ for (const client of jsonClients) {
       ctx.record.error_terminal = { name: caught.name, status: caught.status };
     },
   );
+
+  for (const wireLimit of [false, true]) {
+    contract(
+      `${client.name} bounds gzip ${wireLimit ? "wire" : "decoded"} size before upstream consumption`,
+      "text",
+      async (ctx) => {
+        const input = "COMPRESSION_LIMIT_FIXTURE:" + "x".repeat(600 * 1024);
+        let caught;
+        try {
+          await client.request(
+            ctx,
+            {
+              "X-Contract-Encoding": wireLimit ? "gzip-uncompressed" : "gzip",
+            },
+            input,
+          );
+        } catch (error) {
+          caught = error;
+        }
+        assert.equal(caught?.status, 413);
+        const stats = await ctx.completeStats();
+        assert.equal(stats.exchanges[0].status, 413);
+        assert.equal(stats.exchanges[0].encoding, "gzip");
+        assert.equal(stats.exchanges[0].bytes > 512 * 1024, wireLimit);
+        assert.equal(stats.upstream_calls, 0);
+        assert.equal(stats.usage.requests, 0);
+        ctx.record.error_terminal = { name: caught.name, status: caught.status };
+      },
+    );
+  }
 }

@@ -65,7 +65,6 @@ func traeCreditsStub(t *testing.T, soonPackExpire int64, laterPackExpire int64) 
 	})
 }
 
-
 // newTraeAuthForTest 走 auth.Parse 的嵌套形构造 trae 账号。
 //
 // realm 是未导出字段，Realm() 靠它判定；手搓 Auth 结构会让 a.Realm() 返回 cn，
@@ -80,6 +79,9 @@ func newTraeAuthForTest(t *testing.T, uid string) *auth.Auth {
 		t.Fatalf("构造 trae 账号失败：%v", err)
 	}
 	a.FilePath = filepath.Join(t.TempDir(), "a.json")
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
 	return a
 }
 

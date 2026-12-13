@@ -7,6 +7,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -22,11 +23,14 @@ import (
 
 // Auth 是归一化后的账号凭证（来源可以是插件 OAuth 嵌套形或手写扁平形）。
 type Auth struct {
-	// mu 仅保护凭据内存状态；网络与文件 I/O 均不持有该锁。
-	mu         sync.RWMutex
-	saveMu     sync.Mutex
-	refreshMu  sync.Mutex
-	refreshing *refreshCall
+	// mu protects credentials and their last observed disk generation. Short
+	// file commits hold it; network I/O never does.
+	mu                   sync.RWMutex
+	saveMu               sync.Mutex
+	refreshMu            sync.Mutex
+	refreshing           *refreshCall
+	persistedFingerprint string
+	persistedPath        string
 
 	AccessToken  string
 	RefreshToken string
@@ -64,10 +68,16 @@ func (a *Auth) Snapshot() *Auth {
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	return a.snapshotLocked()
+}
+
+func (a *Auth) snapshotLocked() *Auth {
 	return &Auth{
 		AccessToken: a.AccessToken, RefreshToken: a.RefreshToken, ExpiresAt: a.ExpiresAt,
 		Domain: a.Domain, realm: a.realm, UID: a.UID, EnterpriseID: a.EnterpriseID,
 		Nickname: a.Nickname, FilePath: a.FilePath, DeviceToken: a.DeviceToken,
+		persistedFingerprint: a.persistedFingerprint,
+		persistedPath:        a.persistedPath,
 	}
 }
 
@@ -121,6 +131,17 @@ func (a *Auth) RefreshOnceContext(ctx context.Context, refresh func(*Auth) (Toke
 		a.refreshMu.Unlock()
 	}()
 	before := a.Snapshot()
+	if before.FilePath != "" {
+		// Refresh only existing accounts. CLI callers may use ReadFile/Parse
+		// and assign FilePath without recording persistedPath; a missing file
+		// still means the account is gone, never permission to recreate it.
+		// New account creation remains an explicit SaveAtomic operation.
+		if err := a.adoptPersisted(before); err != nil {
+			resultErr = err
+			return err
+		}
+		before = a.Snapshot()
+	}
 	update, err := refresh(before)
 	if err != nil {
 		resultErr = err
@@ -128,6 +149,23 @@ func (a *Auth) RefreshOnceContext(ctx context.Context, refresh func(*Auth) (Toke
 	}
 	if strings.TrimSpace(update.AccessToken) == "" {
 		resultErr = fmt.Errorf("refresh refused: empty accessToken")
+		return resultErr
+	}
+	if before.FilePath != "" {
+		// File-backed refreshes commit before publishing. Legacy callers may
+		// still call SaveAtomic afterwards; its disk-generation guard makes
+		// that redundant save harmless even if a re-login wins in between.
+		if update.ExpiresAt <= 0 {
+			update.ExpiresAt = before.ExpiresAt
+		}
+		resultErr = a.CommitTokenUpdate(before.CredentialRevision(), update)
+		if errors.Is(resultErr, ErrCredentialFileChanged) {
+			resultErr = a.adoptPersisted(before)
+		} else if errors.Is(resultErr, ErrCredentialRevisionConflict) {
+			// A callback may have committed through CommitTokenUpdate itself
+			// (task keepalive), or another locked writer already won in memory.
+			resultErr = nil
+		}
 		return resultErr
 	}
 	a.mu.Lock()
@@ -347,6 +385,7 @@ func Parse(raw []byte) (*Auth, error) {
 	if strings.TrimSpace(a.AccessToken) == "" {
 		return nil, fmt.Errorf("parse_error: missing accessToken")
 	}
+	a.persistedFingerprint = credentialDigest(&a, "")
 	return &a, nil
 }
 
@@ -356,8 +395,34 @@ func Parse(raw []byte) (*Auth, error) {
 func (a *Auth) SaveAtomic() error {
 	a.saveMu.Lock()
 	defer a.saveMu.Unlock()
-	a = a.Snapshot()
-	return saveSnapshot(a)
+	unlock, err := LockCredentialFile(a.Snapshot().FilePath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	next := a.snapshotLocked()
+	if next.persistedFingerprint != "" {
+		stored, err := readPersisted(next.FilePath)
+		initial := errors.Is(err, os.ErrNotExist) && next.persistedPath == ""
+		if err != nil && !initial {
+			return ErrCredentialFileChanged
+		}
+		if err == nil && credentialDigest(stored, "") != next.persistedFingerprint {
+			if !sameFileIdentity(next, stored) {
+				return ErrCredentialFileChanged
+			}
+			a.publishLocked(stored)
+			return nil
+		}
+	}
+	if err := saveSnapshot(next); err != nil {
+		return err
+	}
+	a.persistedFingerprint = credentialDigest(next, "")
+	a.persistedPath = next.FilePath
+	return nil
 }
 
 func saveSnapshot(a *Auth) error {
@@ -454,6 +519,7 @@ func LoadDir(dir string) ([]*Auth, error) {
 			continue
 		}
 		a.FilePath = f
+		a.persistedPath = f
 		if prev, ok := seenUID[a.UID]; ok {
 			log.Printf("WARN: uid %s duplicated across %s and %s — 后者覆盖（不同 realm 同名 UID？）",
 				logfmt.UID8(a.UID), prev, f)

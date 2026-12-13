@@ -3,17 +3,18 @@ package taskengine
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
 )
 
 type persisted struct {
-	Version                  int                      `json:"version"`
-	Schedules                map[string]Schedule      `json:"schedules"`
-	Runs                     []Run                    `json:"runs"`
-	Completed                map[string]time.Time     `json:"completed"`
-	Uncertain                map[string]Stage         `json:"uncertain"`
+	Version   int                  `json:"version"`
+	Schedules map[string]Schedule  `json:"schedules"`
+	Runs      []Run                `json:"runs"`
+	Completed map[string]time.Time `json:"completed"`
+	Uncertain map[string]Stage     `json:"uncertain"`
 	// UncertainAt 记录每个 uncertain 键的写入时刻。用来给「结果未知」加一个
 	// 自愈窗口：没有它，一条残留记录会把任务永久钉死（生产 07936b1e）。
 	// 旧数据没有这个字段，按「已过期」处理——那种记录本来就没有可核对的时间锚点。
@@ -26,6 +27,8 @@ type persisted struct {
 	LegacyScheduleImportDone bool                     `json:"legacy_schedule_import_done,omitempty"`
 	ScheduleDefaultImports   map[string]bool          `json:"schedule_default_imports,omitempty"`
 	DeletedSchedules         map[string]bool          `json:"deleted_schedules,omitempty"`
+	OfflineMigrationHold     bool                     `json:"offline_migration_hold,omitempty"`
+	OfflineMigrationPause    *migrationPause          `json:"offline_migration_pause,omitempty"`
 }
 
 type runWork struct {
@@ -57,6 +60,8 @@ func cloneWork(work runWork) runWork {
 	return copy
 }
 
+const maxStoreBytes = 32 << 20
+
 // errStoreCorrupt marks bytes that are not valid JSON at all. Only this class
 // is safe to isolate: no semantic check ever ran, so there is no receipt to
 // trust or distrust. Every other readState error stays fail-closed.
@@ -65,20 +70,45 @@ var errStoreCorrupt = errors.New("task_store_corrupt")
 func newState() persisted {
 	return persisted{Version: 4, Schedules: map[string]Schedule{}, Runs: []Run{}, Completed: map[string]time.Time{}, Uncertain: map[string]Stage{}, PendingTasks: map[string]Task{}, Receipts: map[string]actionReceipt{}, Work: map[string]runWork{}, Attempts: map[string]actionReceipt{}, ScheduleDefaultImports: map[string]bool{}, DeletedSchedules: map[string]bool{}}
 }
+
+// A size limit says nothing about the validity of the ledger. Leave it in
+// place and stop the open instead of isolating it and starting empty.
+func readStateBytes(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, os.ErrNotExist
+		}
+		return nil, errors.New("task_store_unreadable")
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxStoreBytes+1))
+	if err != nil {
+		return nil, errors.New("task_store_unreadable")
+	}
+	if len(b) > maxStoreBytes {
+		return nil, errors.New("task_store_limit")
+	}
+	return b, nil
+}
+
 func readState(path string) (persisted, error) {
 	s := newState()
-	b, err := os.ReadFile(path)
+	b, err := readStateBytes(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
 	if err != nil {
-		return s, errors.New("task_store_unreadable")
+		return s, err
 	}
-	if len(b) > 32<<20 || !json.Valid(b) {
+	if !json.Valid(b) {
 		return s, errStoreCorrupt
 	}
 	if json.Unmarshal(b, &s) != nil || (s.Version < 1 || s.Version > 4) || s.Schedules == nil || s.Completed == nil || s.Uncertain == nil {
 		return s, errors.New("task_store_invalid")
+	}
+	if s.OfflineMigrationHold && s.Version != 4 {
+		return s, errors.New("task_migration_version_invalid")
 	}
 	if s.Version == 1 {
 		// v1 inferred acceptance from nil errors (F11). Preserve history and
@@ -259,12 +289,20 @@ func readState(path string) (persisted, error) {
 	if err := validateTaskResults(s); err != nil {
 		return s, err
 	}
+	if err := initializeMigrationPause(&s); err != nil {
+		return s, err
+	}
 	for i := range s.Runs {
 		if len(s.Runs[i].ExpectedPeriodKey) > 512 || s.Runs[i].ExpectedPeriodKey != "" && (s.Runs[i].Trigger != "retry" || len(s.Runs[i].TaskSequence) != 0) {
 			return s, errors.New("task_run_period_invalid")
 		}
 		if !validateTaskSequence(s.Runs[i].TaskSequence) || len(s.Runs[i].TaskSequence) > 0 && !IDPattern.MatchString(s.Runs[i].TaskKey) {
 			return s, errors.New("task_run_sequence_invalid")
+		}
+		if migrationRunPaused(s, s.Runs[i].ID) {
+			// Preserve the copied checkpoint and original run status. Merely
+			// opening a migration copy is not a request to recover its work.
+			continue
 		}
 		if s.Runs[i].Status == StatusRunning || s.Runs[i].Status == StatusQueued {
 			if work, ok := s.Work[s.Runs[i].ID]; ok {
@@ -315,7 +353,11 @@ func writeState(path string, s persisted) error {
 	if err != nil {
 		return errors.New("task_store_encode_failed")
 	}
-	if len(b) > 32<<20 {
+	return writeStateBytes(path, b)
+}
+
+func writeStateBytes(path string, b []byte) error {
+	if len(b) > maxStoreBytes {
 		return errors.New("task_store_limit")
 	}
 	tmp := path + ".pending"
@@ -378,7 +420,11 @@ func openState(path string) (*os.File, persisted, error) {
 		s, err = newState(), nil
 	}
 	if err == nil {
-		err = writeState(path, s)
+		if s.OfflineMigrationHold {
+			err = writeMigrationStateOnOpen(path, s)
+		} else {
+			err = writeState(path, s)
+		}
 	}
 	if err != nil {
 		lock.Close()

@@ -298,11 +298,13 @@ func messagesToChat(body []byte) ([]byte, string, bool, error) {
 				if strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" || seen[id] || pending[id] {
 					return nil, "", false, fmt.Errorf("%s requires a unique tool id and name", bp)
 				}
-				params, err := requestValidationObject(block["input"], bp+".input")
-				if err != nil {
-					return nil, "", false, err
+				// Accept the same non-null JSON values that messagesTool.input
+				// delivers, including arrays. Otherwise our successful tool output
+				// becomes an invalid history item on the next turn.
+				args, err := json.Marshal(block["input"])
+				if err != nil || !validToolArguments(string(args)) {
+					return nil, "", false, fmt.Errorf("%s.input must be a non-null JSON value", bp)
 				}
-				args, _ := json.Marshal(params)
 				calls = append(calls, map[string]any{"id": id, "type": "function", "function": map[string]any{"name": name, "arguments": string(args)}})
 				seen[id] = true
 			case "tool_result":

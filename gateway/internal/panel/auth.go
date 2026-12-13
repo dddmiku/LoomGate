@@ -23,6 +23,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -248,7 +249,17 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Set-Cookie", cookie)
 	}
 	if payload != nil && payload.Nonce != "" {
-		if doc, err := s.loadCredentials(); err == nil {
+		observed, err := s.loadCredentials()
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "退出登录未能写入撤销记录：" + err.Error()})
+			return
+		}
+		_, err = s.creds.Update(func(doc Credentials) (Credentials, error) {
+			// Recheck inside the transaction: a delayed logout must neither
+			// restore an old password/key nor drop another session's revocation.
+			if !sameCredentials(observed, doc) || ReadSessionAt(doc, cookieValue(r.Header.Get("Cookie"), CookieName), s.now()) == nil {
+				return nil, nil
+			}
 			now := s.now()
 			revoked := map[string]any{}
 			if existing, ok := doc["revokedSessions"].(map[string]any); ok {
@@ -274,11 +285,12 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			doc["revokedSessions"] = revoked
-			if err := s.creds.Save(doc); err != nil {
-				writeJSON(w, http.StatusOK, map[string]any{"ok": false,
-					"message": "退出登录未能写入撤销记录：" + err.Error()})
-				return
-			}
+			return doc, nil
+		})
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false,
+				"message": "退出登录未能写入撤销记录：" + err.Error()})
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已退出登录"})
@@ -352,7 +364,11 @@ func (s *Server) authPassword(w http.ResponseWriter, r *http.Request, body map[s
 		"version": 1, "username": newUser, "password": replacement, "sessionKey": key,
 		"updatedAt": s.now().Unix(), "history": history, "inherited": false,
 	}
-	if err := s.creds.Save(next); err != nil {
+	if err := s.creds.CompareAndSwap(doc, next); errors.Is(err, ErrCredentialsChanged) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false,
+			"message": "登录凭证已更改，请重新登录后修改"})
+		return
+	} else if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false,
 			"message": "写入失败：" + err.Error()})
 		return

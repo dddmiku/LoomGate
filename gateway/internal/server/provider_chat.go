@@ -455,6 +455,23 @@ func (h *Handler) providerChat(w http.ResponseWriter, r *http.Request, body []by
 		if result.ConversationRef != "" {
 			response["loomgate_conversation"] = result.ConversationRef
 		}
+		// JSON bypasses the stream writer's terminal checks. Apply the same
+		// output contract as the legacy upstream before exposing any tool call.
+		// Usage was recorded above and remains measured even if output fails.
+		if checker, ok := w.(interface{ ValidateCompletion(map[string]any) error }); ok {
+			if err := checker.ValidateCompletion(response); err != nil {
+				st.status, st.failed = http.StatusBadGateway, true
+				if st.trace != nil {
+					st.trace.record.ErrorCode = "response_contract_violation"
+					st.trace.markLastFailure("response_contract_violation", false)
+				}
+				writeOpenAIError(w, st.status, "response_contract_violation", err.Error())
+				return
+			}
+		}
+		if formatter, ok := w.(interface{ PrepareCompletion(map[string]any) }); ok {
+			formatter.PrepareCompletion(response)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		err = json.NewEncoder(w).Encode(response)
 	} else {

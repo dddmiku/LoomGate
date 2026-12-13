@@ -1446,6 +1446,139 @@ def body_limit_setting(browser, base, case):
         f.close()
 
 
+def plan_accounts_visible_and_saved(browser, base, output, mobile=False, failed=False):
+    f = Fixture(browser, base)
+    f.plans[0]['account_ids'] = []
+    if mobile:
+        f.page.set_viewport_size({'width': 390, 'height': 844})
+    try:
+        f.page.goto(base+'/#tasks')
+        row = f.page.locator('[data-plan-row=fixture-plan-checkin]')
+        row.locator('[data-action=edit-plan-time]').click()
+        choice = f.page.locator('[name=plan-account][value=fixture-workbuddy]')
+        choice.wait_for(state='attached')
+        assert f.page.locator('#plan-accounts').count() == 1, 'account container must be unique'
+        assert choice.is_visible(), 'account selection must be visible in the current step'
+        f.page.locator('#plan-save').click()
+        assert not any(method == 'POST' for method, _ in f.requests), 'empty scope was submitted'
+        choice.check()
+        f.page.locator('[name=plan-time]').fill('07:10')
+        f.hold('/api/workbench/schedule', 'POST')
+        f.page.locator('#plan-save').click()
+        submitted = f.wait_held('/api/workbench/schedule', 'POST').request.post_data_json
+        assert submitted['account_ids'] == ['fixture-workbuddy']
+        assert submitted['hours'] == [7] and submitted['minute'] == 10
+        if failed:
+            f.release('/api/workbench/schedule', {'ok': False, 'error': 'schedule_not_saved'}, 'POST', 400)
+            f.page.locator('#plan-save:not([disabled])').wait_for()
+            assert choice.is_checked() and choice.is_visible()
+            assert f.page.locator('[name=plan-time]').input_value() == '07:10'
+            assert f.page.locator('#form-message').is_visible()
+        else:
+            f.plans[0].update(submitted)
+            f.release('/api/workbench/schedule', {'ok': True, 'schedule': f.plans[0]}, 'POST')
+            f.page.wait_for_function("!document.querySelector('#dialog').open")
+            assert '07:10' in row.locator('[data-plan-timing]').inner_text()
+            row.locator('[data-action=edit-plan-time]').click()
+            choice.wait_for(state='visible')
+            assert choice.is_checked(), 'saved account selection was lost on reopen'
+        assert not f.run_bodies, 'editing a schedule dispatched a business task'
+        label = 'failure' if failed else 'mobile' if mobile else 'desktop'
+        f.page.screenshot(path=str(output/('plan-accounts-'+label+'.png')), full_page=True)
+    finally:
+        f.close()
+
+
+def migration_pause_visible(browser, base):
+    class PauseFixture(Fixture):
+        def route(self, route):
+            url = urlsplit(route.request.url)
+            if url.hostname == '127.0.0.1' and url.path == '/api/workbench':
+                runs = [dict(id='frozen', provider_id='workbuddy', task_key='checkin',
+                             account_ids=['fixture-workbuddy'], status='migration_paused',
+                             started_at='2026-12-12T02:00:00Z'),
+                        dict(id='active', provider_id='workbuddy', task_key='balance',
+                             account_ids=['fixture-workbuddy'], status='running',
+                             started_at='2026-12-13T02:00:00Z')]
+                return answer(route, dict(schedules=self.plans, runs=runs, pending_actions=[], pending_unidentified_count=0))
+            return super().route(route)
+    f = PauseFixture(browser, base)
+    try:
+        f.page.goto(base+'/#overview')
+        f.page.locator('[data-workspace-overview]').wait_for()
+        overview = f.page.locator('#view').inner_text()
+        assert '1 个正在执行' in overview and '1 个迁移暂停' in overview, 'paused count missing or counted as running'
+        f.page.locator('#navigation a[href="#tasks"]').click()
+        frozen = f.page.locator('[data-plan-row=fixture-plan-checkin] [data-plan-history]').inner_text()
+        assert '迁移暂停' in frozen and '执行中' not in frozen and '排队中' not in frozen
+        assert '执行中' in f.page.locator('[data-plan-row=fixture-plan-balance] [data-plan-history]').inner_text()
+        assert not f.run_bodies
+    finally:
+        f.close()
+
+
+def plan_pending_follows_saved_scope(browser, base):
+    class ScopeFixture(Fixture):
+        def route(self, route):
+            url = urlsplit(route.request.url)
+            if url.hostname == '127.0.0.1' and url.path == '/api/state':
+                return answer(route, dict(accounts=[account(uid, 'workbuddy') for uid in ('fixture-workbuddy', 'second')]))
+            if url.hostname == '127.0.0.1' and url.path == '/api/workbench':
+                pending = [dict(provider_id='workbuddy', task_key='checkin', account_id='fixture-workbuddy')]
+                return answer(route, dict(schedules=self.plans, runs=[], pending_actions=pending, pending_unidentified_count=0))
+            return super().route(route)
+    f = ScopeFixture(browser, base)
+    try:
+        f.page.goto(base+'/#tasks')
+        row = f.page.locator('[data-plan-row=fixture-plan-checkin]')
+        assert '等官方回执' in row.inner_text()
+        other = f.page.locator('[data-plan-row=fixture-plan-balance]').element_handle()
+        for uid in ('second', 'fixture-workbuddy'):
+            row.locator('[data-action=edit-plan-time]').click()
+            for name in ('fixture-workbuddy', 'second'):
+                f.page.locator(f'[name=plan-account][value="{name}"]').set_checked(name == uid)
+            f.hold('/api/workbench/schedule', 'POST')
+            f.page.locator('#plan-save').click()
+            saved = f.wait_held('/api/workbench/schedule', 'POST').request.post_data_json
+            assert saved['account_ids'] == [uid]
+            f.plans[0].update(saved)
+            f.release('/api/workbench/schedule', {'ok': True, 'schedule': f.plans[0]}, 'POST')
+            f.page.wait_for_function("!document.querySelector('#dialog').open")
+            assert ('等官方回执' in row.inner_text()) == (uid == 'fixture-workbuddy'), 'pending marker retained previous scope'
+            assert other.evaluate('node => node.isConnected'), 'unrelated row was remounted'
+        assert not f.run_bodies
+    finally:
+        f.close()
+
+
+def plan_history_respects_scope(browser, base, output):
+    class HistoryFixture(Fixture):
+        def route(self, route):
+            parsed = urlsplit(route.request.url)
+            if parsed.hostname == '127.0.0.1' and parsed.path == '/api/workbench':
+                common = dict(provider_id='workbuddy', task_key='checkin', started_at='2026-12-12T02:00:00Z')
+                return answer(route, dict(schedules=self.plans, runs=[
+                    dict(common, id='other-account', account_ids=['other'], status='succeeded'),
+                    dict(common, id='other-plan', schedule_id='different', account_ids=['fixture-workbuddy', 'second'], status='succeeded'),
+                    dict(common, id='subset', schedule_id='fixture-plan-checkin', account_ids=['fixture-workbuddy'], status='succeeded'),
+                    dict(common, id='whole', schedule_id='fixture-plan-checkin', account_ids=['fixture-workbuddy', 'second'], status='failed'),
+                ]))
+            return super().route(route)
+    f = HistoryFixture(browser, base)
+    f.plans[0]['account_ids'] = ['fixture-workbuddy', 'second']
+    try:
+        f.page.goto(base+'/#tasks')
+        row = f.page.locator('[data-plan-row=fixture-plan-checkin]')
+        row.wait_for()
+        assert row.locator('[data-plan-last-run]').get_attribute('data-plan-last-run') == 'failed'
+        assert row.locator('[data-plan-partial-run]').get_attribute('data-plan-partial-run') == 'succeeded'
+        assert '部分范围' in row.inner_text()
+        assert 'cn每日签到' in row.inner_text()
+        f.page.screenshot(path=str(output/'plan-history-scope.png'), full_page=True)
+    finally:
+        f.close()
+
+
 def main():
     global PANEL
     parser = argparse.ArgumentParser()
@@ -1466,6 +1599,12 @@ def main():
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             tests = [
+                ('plan_accounts_visible_desktop_and_saved', lambda: plan_accounts_visible_and_saved(browser, base, output)),
+                ('plan_accounts_visible_mobile_and_saved', lambda: plan_accounts_visible_and_saved(browser, base, output, mobile=True)),
+                ('plan_save_failure_preserves_visible_scope_draft', lambda: plan_accounts_visible_and_saved(browser, base, output, failed=True)),
+                ('plan_history_separates_partial_scope', lambda: plan_history_respects_scope(browser, base, output)),
+                ('migration_pause_visible', lambda: migration_pause_visible(browser, base)),
+                ('plan_pending_follows_saved_scope', lambda: plan_pending_follows_saved_scope(browser, base)),
                 *[('body_limit_'+case, lambda case=case: body_limit_setting(browser, base, case))
                   for case in ('success', 'environment', 'late', 'failure', 'mismatch')],
                 ('old_step_success_cannot_unlock_new_login', lambda: stale_connection_step(browser, base, False)),

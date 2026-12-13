@@ -31,6 +31,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"workbuddy2api/internal/auth"
 )
 
 // SessionTTL 与 Python 版一致：30 天。管理台是长期挂着的运维界面。
@@ -57,6 +59,7 @@ type Credentials map[string]any
 var (
 	// ErrCredentialsInvalid 凭证文件存在但内容不合法。
 	ErrCredentialsInvalid = errors.New("登录凭证文件无效，请恢复已有备份")
+	ErrCredentialsChanged = errors.New("登录凭证已更改")
 
 	hex64Re   = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	nonceRe   = regexp.MustCompile(`^[0-9a-f]{24}$`)
@@ -71,9 +74,15 @@ type CredentialStore struct {
 
 // Load 读取凭证；文件不存在时生成一份新的（随机口令写进 initial-password.txt）。
 func (s *CredentialStore) Load() (Credentials, error) {
-	credMutex.Lock()
-	defer credMutex.Unlock()
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return s.loadLocked()
+}
 
+func (s *CredentialStore) loadLocked() (Credentials, error) {
 	raw, err := os.ReadFile(s.Path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -116,9 +125,59 @@ func (s *CredentialStore) Load() (Credentials, error) {
 
 // Save 原子写回凭证（保留未知字段）。
 func (s *CredentialStore) Save(doc Credentials) error {
-	credMutex.Lock()
-	defer credMutex.Unlock()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return s.saveLocked(doc)
+}
+
+// lock uses the same .lock file and byte range as the Python panel.
+func (s *CredentialStore) lock() (func(), error) {
+	credMutex.Lock()
+	unlockFile, err := auth.LockCredentialFile(s.Path)
+	if err != nil {
+		credMutex.Unlock()
+		return nil, err
+	}
+	return func() { unlockFile(); credMutex.Unlock() }, nil
+}
+
+// Update reads the latest document and saves its mutation in one transaction.
+// Returning nil keeps the current document without a write. The callback must
+// not call Load/Save or perform network I/O. Test read hooks remain outside it.
+func (s *CredentialStore) Update(change func(Credentials) (Credentials, error)) (Credentials, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	current, err := s.loadLocked()
+	if err != nil {
+		return nil, err
+	}
+	next, err := change(current)
+	if err != nil {
+		return nil, err
+	}
+	if next == nil {
+		return current, nil
+	}
+	if err := s.saveLocked(next); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
+func (s *CredentialStore) CompareAndSwap(expected, next Credentials) error {
+	_, err := s.Update(func(current Credentials) (Credentials, error) {
+		if !sameCredentials(expected, current) {
+			return nil, ErrCredentialsChanged
+		}
+		return next, nil
+	})
+	return err
 }
 
 // saveLocked 原子写：临时文件 + rename，权限 0600。
@@ -329,13 +388,32 @@ func revokedNonce(creds Credentials, nonce string) bool {
 
 // RevokeSession 把一个 nonce 记入撤销表并落盘。
 func (s *CredentialStore) RevokeSession(creds Credentials, nonce string) error {
-	revoked, _ := creds["revokedSessions"].(map[string]any)
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current := creds
+	if _, err := os.Stat(s.Path); !errors.Is(err, os.ErrNotExist) {
+		current, err = s.loadLocked()
+		if err != nil {
+			return err
+		}
+	}
+	if !sameCredentials(creds, current) {
+		return nil // A key rotation already invalidated this session.
+	}
+	revoked, _ := current["revokedSessions"].(map[string]any)
 	if revoked == nil {
 		revoked = map[string]any{}
-		creds["revokedSessions"] = revoked
+		current["revokedSessions"] = revoked
 	}
-	revoked[nonce] = time.Now().Unix()
-	return s.Save(creds)
+	revoked[nonce] = time.Now().Add(SessionTTL).Unix()
+	if err := s.saveLocked(current); err != nil {
+		return err
+	}
+	creds["revokedSessions"] = revoked
+	return nil
 }
 
 // toInt64 兼容 JSON 数字的两种解码形态（float64 与 json.Number）。

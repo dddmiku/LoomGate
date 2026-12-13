@@ -240,7 +240,7 @@ func repairBinaryDigest(dir, path string) (string, error) {
 			return "", errors.New("repair_manifest_invalid")
 		}
 		raw, err := os.ReadFile(filepath.Join(filepath.Dir(abs), "manifest.json"))
-		if err != nil || json.Unmarshal(raw, &manifest) != nil || manifest.Format != 1 || manifest.OS != "linux" || (manifest.Arch != runtime.GOARCH && manifest.Arch != runtimeArchName()) || manifest.Files["wb2api"] == "" {
+		if err != nil || json.Unmarshal(raw, &manifest) != nil || manifest.Format != 1 || manifest.OS != "linux" || !runtimeManifestArchMatches(manifest.Arch, runtimeArchName()) || manifest.Files["wb2api"] == "" {
 			return "", errors.New("repair_manifest_invalid")
 		}
 		runtimeRaw = raw

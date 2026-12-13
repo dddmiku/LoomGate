@@ -515,6 +515,22 @@ func TestCreditsBacksOffFailuresAndRetainsLastGoodBalance(t *testing.T) {
 	if good.Remain == nil || *good.Remain != 7 || good.FetchedAt == nil || good.ErrorCode != "" {
 		t.Fatalf("failure was not replaced by successful refresh: %+v", good)
 	}
+	catalog := providercatalog.New(providercatalog.Options{Accounts: v, Sources: []providercatalog.ProviderSource{s}})
+	totals := func() *providercatalog.CreditTotals {
+		t.Helper()
+		w := httptest.NewRecorder()
+		catalog.Route(w, httptest.NewRequest(http.MethodGet, "/workbench/providers", nil))
+		var response struct {
+			Providers []providercatalog.Provider `json:"providers"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Providers) != 1 || response.Providers[0].CreditTotals == nil {
+			t.Fatal("missing wallet totals from workbench")
+		}
+		return response.Providers[0].CreditTotals
+	}
+	if got := totals(); got.OK != 1 || got.Remain == nil || *got.Remain != 7 || got.Expiring == nil || *got.Expiring != 0 || !got.Complete {
+		t.Fatal("workbench lost the current balance or reported zero expiry")
+	}
 	walletDown.Store(true)
 	expire(creditCacheTTL)
 	read()
@@ -525,8 +541,30 @@ func TestCreditsBacksOffFailuresAndRetainsLastGoodBalance(t *testing.T) {
 			t.Fatalf("last known balance lost: %+v", got)
 		}
 	}
+	if got := totals(); got.Accounts != 1 || got.Failed != 1 || got.OK != 0 || got.Unknown != 0 || got.ExpiringUnknown != 1 || got.Complete || got.Remain != nil || got.Expiring != nil {
+		t.Errorf("workbench counted the retained snapshot as current: ok=%d failed=%d balanceKnown=%t expiryKnown=%t", got.OK, got.Failed, got.Remain != nil, got.Expiring != nil)
+	}
+	w := httptest.NewRecorder()
+	catalog.Route(w, httptest.NewRequest(http.MethodGet, "/workbench/accounts", nil))
+	var response struct {
+		Accounts []providercatalog.AccountView `json:"accounts"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Accounts) != 1 {
+		t.Fatal("missing wallet row from workbench")
+	}
+	row := response.Accounts[0].Credits
+	if row == nil || !row.Stale || row.Remain == nil || *row.Remain != 7 || row.FetchedAt == nil || !row.FetchedAt.Equal(*good.FetchedAt) {
+		t.Fatal("wallet row lost the flagged snapshot or its original timestamp")
+	}
 	if got := walletCalls.Load(); got != 3 {
 		t.Fatalf("wallet calls across failure/retry/success = %d", got)
+	}
+	walletDown.Store(false)
+	if current, err := s.Credits(t.Context(), account.ID, true); err != nil || current.Stale || current.ErrorCode != "" {
+		t.Fatal("a successful refresh must clear the stale marker")
+	}
+	if got := totals(); got.OK != 1 || got.Failed != 0 || !got.Complete {
+		t.Fatal("workbench did not recover after a successful refresh")
 	}
 }
 
@@ -547,7 +585,7 @@ func TestCreditPartialKeepsWalletWhenExpiringUnavailable(t *testing.T) {
 				return creditResponse(r, http.StatusOK, tc.body)
 			})}}
 			view, err := s.Credits(t.Context(), account.ID, true)
-			if err == nil || view.Remain == nil || *view.Remain != 0 || view.Expiring != nil || view.ErrorCode != "autoclaw_expiring_unavailable" || view.FetchedAt == nil {
+			if err == nil || view.Stale || view.Remain == nil || *view.Remain != 0 || view.Expiring != nil || view.ErrorCode != "autoclaw_expiring_unavailable" || view.FetchedAt == nil {
 				t.Fatalf("partial wallet view = %+v, err = %v", view, err)
 			}
 			cached, err := s.Credits(t.Context(), account.ID, false)

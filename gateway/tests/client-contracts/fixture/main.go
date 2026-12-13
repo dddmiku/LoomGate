@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"flag"
@@ -31,6 +32,7 @@ import (
 const apiKey = "fixture-client-contract-key"
 const controlKey = "fixture-client-contract-control"
 const upstreamOrigin = "http://127.0.0.1:1"
+const upstreamBodyLimit = 1 << 20
 
 var caseID = regexp.MustCompile(`^[a-z0-9_-]{1,80}$`)
 
@@ -104,9 +106,9 @@ func (f *fixture) newCase(id, scenario string) (*contractCase, error) {
 		if r.Context().Value(caseContext{}) != c {
 			return nil, fmt.Errorf("fixture request context was lost")
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if err != nil || !json.Valid(body) {
-			return nil, fmt.Errorf("fixture received invalid upstream JSON")
+		body, err := readUpstreamJSON(r)
+		if err != nil {
+			return nil, err
 		}
 		c.mu.Lock()
 		c.outbound = append(c.outbound, append(json.RawMessage(nil), body...))
@@ -135,6 +137,42 @@ func (f *fixture) newCase(id, scenario string) (*contractCase, error) {
 		Upstream: &upstream.Client{HTTP: client, ChatHTTP: client, ChatBaseCN: upstreamOrigin, ChatBaseGlobal: upstreamOrigin, BillingBaseCN: upstreamOrigin, BillingBaseGlobal: upstreamOrigin, GlobalEnabled: true},
 	})
 	return c, nil
+}
+
+// The real upstream client sends gzip. Bound wire bytes before decoding and
+// expanded bytes before parsing so the fixture neither truncates valid JSON
+// prefixes nor accepts oversized compressed payloads.
+func readUpstreamJSON(r *http.Request) ([]byte, error) {
+	wire, err := io.ReadAll(io.LimitReader(r.Body, upstreamBodyLimit+1))
+	if err != nil {
+		return nil, fmt.Errorf("fixture failed to read upstream body")
+	}
+	if len(wire) > upstreamBodyLimit {
+		return nil, fmt.Errorf("fixture upstream wire body exceeds limit")
+	}
+	body := wire
+	switch strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding"))) {
+	case "", "identity":
+	case "gzip":
+		reader, err := gzip.NewReader(bytes.NewReader(wire))
+		if err != nil {
+			return nil, fmt.Errorf("fixture received invalid upstream gzip")
+		}
+		body, err = io.ReadAll(io.LimitReader(reader, upstreamBodyLimit+1))
+		closeErr := reader.Close()
+		if err != nil || closeErr != nil {
+			return nil, fmt.Errorf("fixture received invalid upstream gzip")
+		}
+		if len(body) > upstreamBodyLimit {
+			return nil, fmt.Errorf("fixture upstream decoded body exceeds limit")
+		}
+	default:
+		return nil, fmt.Errorf("fixture received unsupported upstream content encoding")
+	}
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("fixture received invalid upstream JSON")
+	}
+	return body, nil
 }
 
 func frame(delta map[string]any, finish any, measured map[string]any) string {

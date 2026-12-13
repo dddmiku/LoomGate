@@ -10,23 +10,24 @@ import (
 // Verified means this operation was confirmed; it is not a promise that a
 // larger upstream workflow or reward has completed.
 type TaskLogStatistics struct {
-	Accounts         int                `json:"accounts"`
-	Verified         int                `json:"verified"`
-	Failed           int                `json:"failed"`
-	Manual           int                `json:"manual"`
-	Uncertain        int                `json:"uncertain"`
+	Accounts  int `json:"accounts"`
+	Verified  int `json:"verified"`
+	Failed    int `json:"failed"`
+	Manual    int `json:"manual"`
+	Uncertain int `json:"uncertain"`
 	// UncertainAccounts 是结果未知的账号 ID（按首次出现顺序去重）。
 	// 日志要能直接回答「是哪个号」，而不是只给一个计数。
-	UncertainAccounts []string          `json:"uncertain_accounts,omitempty"`
-	Skipped          int                `json:"skipped"`
-	Canceled         int                `json:"canceled"`
-	Running          int                `json:"running"`
-	Waiting          int                `json:"waiting"`
-	NoRecords        int                `json:"no_records"`
-	Unclassified     int                `json:"unclassified"`
-	ScopeKnown       bool               `json:"scope_known"`
-	RejectedAccounts int                `json:"rejected_accounts"`
-	UpstreamCodes    []TaskLogCodeCount `json:"upstream_codes"`
+	UncertainAccounts []string           `json:"uncertain_accounts,omitempty"`
+	Skipped           int                `json:"skipped"`
+	Canceled          int                `json:"canceled"`
+	Running           int                `json:"running"`
+	Waiting           int                `json:"waiting"`
+	Paused            int                `json:"migration_paused,omitempty"`
+	NoRecords         int                `json:"no_records"`
+	Unclassified      int                `json:"unclassified"`
+	ScopeKnown        bool               `json:"scope_known"`
+	RejectedAccounts  int                `json:"rejected_accounts"`
+	UpstreamCodes     []TaskLogCodeCount `json:"upstream_codes"`
 }
 
 type TaskLogCodeCount struct {
@@ -42,6 +43,7 @@ const (
 	logNoRecords
 	logWaiting
 	logRunning
+	logPaused
 	logUnclassified
 	logCanceled
 	logManual
@@ -125,6 +127,9 @@ func taskLogStatisticsWithPending(r Run, pending map[string]logAccountKind) Task
 		if r.Status == StatusQueued {
 			kind = logWaiting
 		}
+		if r.Status == StatusMigrationPaused {
+			kind = logPaused
+		}
 		mark(account, kind)
 	}
 	for _, step := range r.Steps {
@@ -153,6 +158,8 @@ func taskLogStatisticsWithPending(r Run, pending map[string]logAccountKind) Task
 			account.kind = logUnclassified
 			if r.Status == StatusRunning || r.Status == StatusQueued {
 				account.kind = logWaiting
+			} else if r.Status == StatusMigrationPaused {
+				account.kind = logPaused
 			} else if r.TaskResultTracking {
 				account.kind = logNoRecords
 			}
@@ -176,6 +183,8 @@ func taskLogStatisticsWithPending(r Run, pending map[string]logAccountKind) Task
 			stats.Running++
 		case logWaiting:
 			stats.Waiting++
+		case logPaused:
+			stats.Paused++
 		case logNoRecords:
 			stats.NoRecords++
 		default:
@@ -238,7 +247,7 @@ func (s TaskLogStatistics) lines() []string {
 	for _, extra := range []struct {
 		label string
 		count int
-	}{{"进行中", s.Running}, {"待执行", s.Waiting}, {"取消", s.Canceled}, {"无记录", s.NoRecords}, {"记录不足", s.Unclassified}} {
+	}{{"进行中", s.Running}, {"待执行", s.Waiting}, {"迁移暂停", s.Paused}, {"取消", s.Canceled}, {"无记录", s.NoRecords}, {"记录不足", s.Unclassified}} {
 		if extra.count > 0 {
 			line += fmt.Sprintf("｜%s %d", extra.label, extra.count)
 		}
@@ -281,10 +290,13 @@ func (s TaskLogStatistics) lines() []string {
 // verified between tasks or stages while it still has accepted work to finish.
 func taskLogPendingAccounts(r Run, work runWork, key string) map[string]logAccountKind {
 	pending := map[string]logAccountKind{}
-	if r.Status != StatusRunning && r.Status != StatusQueued {
+	if r.Status != StatusRunning && r.Status != StatusQueued && r.Status != StatusMigrationPaused {
 		return pending
 	}
 	mark := func(account string, kind logAccountKind) {
+		if r.Status == StatusMigrationPaused {
+			kind = logPaused
+		}
 		if account != "" && kind > pending[account] {
 			pending[account] = kind
 		}

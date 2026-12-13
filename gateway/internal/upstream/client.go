@@ -180,7 +180,7 @@ func (e *Error) TaskFailure() (string, *int) {
 		// the account session expired. Report its rejection and HTTP status
 		// without changing the established proxy classification or pool policy.
 		status := e.Status
-		return "provider_rejected", &status
+		return "upstream_gateway_rejected", &status
 	default:
 		return "", nil
 	}
@@ -1380,14 +1380,20 @@ func (c *Client) doJSON(req *http.Request) (json.RawMessage, error) {
 // refreshIOTimeout 单次 refresh 网络调用的总时长上限；网络调用不持凭据锁。
 const refreshIOTimeout = 30 * time.Second
 
-// RefreshToken 刷新 access token；成功时更新 a 的字段（缺省值保留旧值），
-// 调用方负责 SaveAtomic。
+// RefreshToken 刷新 access token；文件账号经版本校验持久化后才发布，
+// 内存账号保留原行为。独立重登的较新凭据优先于旧刷新响应。
 //
 // 同账号并发刷新由 Auth.RefreshOnce 合并；URL 与全部头字段使用同一凭据快照。
 // Trae 域的刷新端点是 api.trae.cn 的 ExchangeToken，与 WorkBuddy 的
 // /v2/plugin/auth/token/refresh 完全不同，因此在这里按域分流。
 func (c *Client) RefreshToken(a *auth.Auth) error {
-	return a.RefreshOnce(func(snapshot *auth.Auth) (auth.TokenUpdate, error) {
+	return c.RefreshTokenContext(context.Background(), a)
+}
+
+// RefreshTokenContext lets a queued refresh waiter cancel independently. The
+// owner exchange remains bounded by refreshIOTimeout and completes persistence.
+func (c *Client) RefreshTokenContext(ctx context.Context, a *auth.Auth) error {
+	return a.RefreshOnceContext(ctx, func(snapshot *auth.Auth) (auth.TokenUpdate, error) {
 		if strings.TrimSpace(snapshot.RefreshToken) == "" {
 			return auth.TokenUpdate{}, fmt.Errorf("no refreshToken")
 		}

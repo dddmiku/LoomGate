@@ -6,8 +6,15 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const fs = require('node:fs');
+const vm = require('node:vm');
 const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
 const source = fs.readFileSync(__dirname + '/app.js', 'utf8');
+function creditFunctions(){
+  const context={number:String};
+  vm.createContext(context);
+  vm.runInContext(source.slice(source.indexOf('  const EXPIRY_BUCKETS ='),source.indexOf('  async function creditsPage('))+'\nthis.soon=expiringSoon;this.compare=compareCreditRows;',context);
+  return context;
+}
 
 test('the credits page has a navigation entry and a route', () => {
   assert.match(html, /href="#credits"/, '导航里应有积分详情入口');
@@ -30,17 +37,17 @@ test('expiry buckets match the legacy page', () => {
 });
 
 test('expiringSoon falls back to the scalar when buckets are missing', () => {
-  // 旧数据/旧网关只给 credits.expiring 标量。硬走分档会把「有积分要作废」显示成 0，
-  // 这正是旧版注释里写明的回落理由。
-  const block = source.slice(source.indexOf('  function expiringSoon('), source.indexOf('\n  function creditHasBalance('));
-  assert.match(block, /typeof credit\.expiring === 'number'/, '分档缺失时应回落到 credits.expiring 标量');
-  assert.match(block, /hasBucket/, '应优先判断分档是否真的非零');
+  const c=creditFunctions();
+  assert.equal(c.soon({remain:20,expiring:4},7),4);
+  assert.equal(c.soon({remain:20,expiring:0},7),0);
+  assert.equal(c.soon({remain:20},7),null);
 });
 
 test('the credits page groups by realm and sorts by urgency', () => {
   const block = source.slice(source.indexOf('  async function creditsPage('), source.indexOf('  const renderers='));
   assert.match(block, /CREDIT_REALM_ORDER/, '应按域分组');
-  assert.match(block, /expiringSoon\(y\.credits, 7\) - expiringSoon\(x\.credits, 7\)/, '应按 7 天内到期降序');
+  const c=creditFunctions(),rows=[{id:'low',credits:{remain:5,expiring:1}},{id:'high',credits:{remain:20,expiring:10}}];
+  assert.deepEqual(rows.sort((a,b)=>c.compare(a,b,'expiring')).map(row=>row.id),['high','low']);
   // 只铺确有余额的档位列：全铺出来是一堵灰墙，有数字的那格反而被淹没。
   assert.match(block, /EXPIRY_BUCKETS\.filter\(b => \(total\[b\.key\] \|\| 0\) > 0\)/, '列头应跟随数据');
 });
@@ -114,13 +121,9 @@ test('summary cards stay on the full set while the table is filtered', () => {
 });
 
 test('every sort option is implemented', () => {
-  const block = source.slice(source.indexOf('  async function creditsPage('), source.indexOf('  const renderers='));
-  // remain / next / name 是显式分支；expiring 是默认兜底（最后一个 return）。
-  for (const key of ['remain', 'next', 'name']) {
-    assert.match(block, new RegExp(`sort === '${key}'`), `排序 ${key} 应有实现`);
+  const c=creditFunctions();
+  const rows=[{id:'a',nickname:'Alpha',credits:{remain:20,expiring:1,expiry:{next_end:'2099-01-03T00:00:00Z'}}},{id:'b',nickname:'Beta',credits:{remain:10,expiring:4,expiry:{next_end:'2099-01-01T00:00:00Z'}}}];
+  for(const [sort,expected] of [['remain',['a','b']],['name',['a','b']],['next',['b','a']],['expiring',['b','a']]]){
+    assert.deepEqual(rows.slice().sort((a,b)=>c.compare(a,b,sort)).map(row=>row.id),expected,sort);
   }
-  const sortBlock = block.slice(block.indexOf('const sorted = filtered.slice()'), block.indexOf('const rows2 = sorted;'));
-  const returns = sortBlock.match(/return /g) || [];
-  assert.ok(returns.length >= 4, '应有四个排序分支（含 expiring 兜底）');
-  assert.match(sortBlock, /expiringSoon\(y\.credits, 7\) - expiringSoon\(x\.credits, 7\)/, 'expiring 兜底按 7 天内到期降序');
 });

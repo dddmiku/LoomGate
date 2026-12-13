@@ -12,27 +12,30 @@ import (
 // provider cannot carry must be ignored, never turned into a 400 — that is what
 // made every real client fail while the model itself was reachable.
 func TestProviderIgnoresUnknownFields(t *testing.T) {
-	for _, extra := range []string{
-		`"tools":[{"type":"function","function":{"name":"x","parameters":{"type":"object"}}}],"tool_choice":"auto"`,
-		`"max_tokens":512,"temperature":0.7,"top_p":0.9,"frequency_penalty":0,"presence_penalty":0`,
-		`"response_format":{"type":"json_object"},"seed":42,"user":"u"`,
-		`"enable_thinking":true,"thinking":{"type":"enabled","budget_tokens":1024}`,
-		`"chat_template_kwargs":{"enable_thinking":false},"repetition_penalty":1.05`,
-		`"parallel_tool_calls":false,"stream_options":{"include_usage":true}`,
+	for _, tc := range []struct {
+		extra  string
+		answer string
+	}{
+		{extra: `"tools":[{"type":"function","function":{"name":"x","parameters":{"type":"object"}}}],"tool_choice":"auto"`},
+		{extra: `"max_tokens":512,"temperature":0.7,"top_p":0.9,"frequency_penalty":0,"presence_penalty":0`},
+		{extra: `"response_format":{"type":"json_object"},"seed":42,"user":"u"`, answer: `{"answer":"synthetic"}`},
+		{extra: `"enable_thinking":true,"thinking":{"type":"enabled","budget_tokens":1024}`},
+		{extra: `"chat_template_kwargs":{"enable_thinking":false},"repetition_penalty":1.05`},
+		{extra: `"parallel_tool_calls":false,"stream_options":{"include_usage":true}`},
 	} {
-		p := &dialogueFixtureProvider{}
+		p := &dialogueFixtureProvider{answer: tc.answer}
 		h := NewHandler(Config{Pool: testPoolWith(), APIKey: "synthetic-key", Inference: map[string]inference.Provider{"doubao": p}})
-		body := `{"model":"doubao:synthetic:model","messages":[{"role":"user","content":"synthetic"}],` + extra + `}`
+		body := `{"model":"doubao:synthetic:model","messages":[{"role":"user","content":"synthetic"}],` + tc.extra + `}`
 		request := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
 		request.Header.Set("Authorization", "Bearer synthetic-key")
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
 		h.ServeHTTP(response, request)
 		if response.Code != 200 {
-			t.Fatalf("field set rejected: %s -> %d %s", extra, response.Code, response.Body.String())
+			t.Fatalf("field set rejected: %s -> %d %s", tc.extra, response.Code, response.Body.String())
 		}
 		if len(p.calls) != 1 || len(p.calls[0].Messages) != 1 || p.calls[0].Messages[0].Content != "synthetic" {
-			t.Fatalf("unexpected dialogue for %s: %+v", extra, p.calls)
+			t.Fatalf("unexpected dialogue for %s: %+v", tc.extra, p.calls)
 		}
 	}
 }

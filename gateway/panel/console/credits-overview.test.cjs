@@ -48,6 +48,18 @@ test('overview displays distinct provider values, includes known zero and never 
   assert.equal(timers.length, 0);
 });
 
+test('overview excludes a retained wallet and its old expiry but counts a current zero balance', async () => {
+  const {context, elementFor} = consoleCredits({accounts:[
+    {realm:'cn',credits:{remain:70,expiring:19,stale:true}},
+    {realm:'cn',credits:{remain:0,expiring:0}},
+    {realm:'global',credits:{remain:12,expiring:3}},
+  ]});
+  await context.renderOverview();
+  const html = elementFor('#view').innerHTML;
+  assert.match(html, /2\/3 个账号已读取 · 1 失败/);
+  assert.match(html, /余额 ≥ 12 .*临期 ≥ 3/);
+});
+
 test('overview reads pending provider results via one ordinary API read and leaves the page frame alone', async () => {
   const {context, reads, timers, elementFor} = consoleCredits({providers:[auto({unknown:1})], nextProviders:()=>[auto({remain:8, expiring:0, ok:1, complete:true})]});
   await context.renderOverview();

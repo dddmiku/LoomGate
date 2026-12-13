@@ -118,14 +118,15 @@ var logStageText = map[Stage]string{
 }
 
 var logStatusText = map[Status]string{
-	StatusQueued:    "排队中",
-	StatusRunning:   "执行中",
-	StatusSucceeded: "本次操作已核验",
-	StatusFailed:    "失败",
-	StatusCanceled:  "已取消",
-	StatusUncertain: "结果未确认",
-	StatusSkipped:   "已跳过",
-	StatusManual:    "需要人工",
+	StatusQueued:          "排队中",
+	StatusRunning:         "执行中",
+	StatusSucceeded:       "本次操作已核验",
+	StatusFailed:          "失败",
+	StatusCanceled:        "已取消",
+	StatusUncertain:       "结果未确认",
+	StatusSkipped:         "已跳过",
+	StatusManual:          "需要人工",
+	StatusMigrationPaused: "迁移暂停",
 }
 
 // LogStatusText 是日志结尾状态文案的只读入口（供跨包回归固定口径）。
@@ -235,6 +236,16 @@ func stepLine(stamp func(time.Time) string, s Step) string {
 		if text == "" {
 			text = "未完成"
 		}
+		if s.Stage == StageInspect {
+			text = "读取状态失败：" + text
+		}
+		if s.UpstreamCode != nil {
+			label := "上游码"
+			if s.ErrorCode == "upstream_gateway_rejected" {
+				label = "HTTP"
+			}
+			text += fmt.Sprintf("（%s %d）", label, *s.UpstreamCode)
+		}
 		return b.String() + text
 	}
 	if text == "" {
@@ -308,7 +319,9 @@ func taskLogLinesWithStatistics(r Run, stats TaskLogStatistics) []string {
 		lines = append(lines, row.line)
 	}
 	tailStart := len(lines)
-	if r.FinishedAt != nil {
+	if r.Status == StatusMigrationPaused {
+		lines = append(lines, "迁移暂停：已保留原进度，副本不会自动继续执行。")
+	} else if r.FinishedAt != nil {
 		lines = append(lines, fmt.Sprintf("%s 结束，耗时 %s，%s",
 			stamp(*r.FinishedAt), r.FinishedAt.Sub(r.StartedAt).Round(time.Second), logStatus(r.Status)))
 	} else if r.Status != StatusRunning {

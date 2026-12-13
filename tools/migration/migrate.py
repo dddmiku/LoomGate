@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -36,6 +37,7 @@ PATH_FIELDS = ("auth_dir", "api_keys_file", "api_keys_socket", "usage_file", "st
 NESTED_PATH_FIELDS = (("prompt", "file", True), ("upstream", "device_token_file", True),
                       ("upstream", "channel_dump_dir", False))
 MAX_CONFIG_BYTES = 8 * 1024 * 1024
+MAX_ENGINE_BYTES = 32 * 1024 * 1024
 MAX_KEYS = 256
 SHA256 = re.compile(r"^[0-9a-fA-F]{64}$")
 
@@ -113,9 +115,9 @@ def private_directory(path: Path) -> None:
         path.chmod(0o700)
 
 
-def object_file(path: Path) -> dict:
+def object_file(path: Path, *, limit: int = MAX_CONFIG_BYTES) -> dict:
     regular_file(path)
-    if path.stat().st_size > MAX_CONFIG_BYTES:
+    if path.stat().st_size > limit:
         raise MigrationError("configuration_or_registry_too_large")
     try:
         doc = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -244,6 +246,99 @@ def validate_registry(doc: dict) -> list[dict]:
     return records
 
 
+def task_engine_path(config: dict, source: Path) -> Path:
+    # Match cmd/server.stateDirOf: the task engine sits beside state_file,
+    # including exports whose state lives in a configured subdirectory.
+    state = relative_config_path(config.get("state_file") or "./data/state.json", source)
+    relative = state.parent / "task-engine.json"
+    if not relative.parts or relative.parts[0] not in CATEGORIES:
+        raise MigrationError("task_engine_path_outside_migration_categories")
+    return relative
+
+
+def migration_engine(source: Path, config: dict) -> tuple[dict, dict]:
+    path = source / task_engine_path(config, source)
+    reject_links(path)
+    existing = path.exists()
+    if existing:
+        state = object_file(path, limit=MAX_ENGINE_BYTES)
+        # Preserve a known envelope, never reinterpret an unknown generation as
+        # empty history. The runtime still performs full semantic validation.
+        if type(state.get("version")) is not int or state["version"] != 4:
+            raise MigrationError("task_engine_version_requires_supported_export")
+        if "format" in state and (type(state["format"]) is not int or state["format"] != 4):
+            raise MigrationError("task_engine_format_unsupported")
+        if any(not isinstance(state.get(field), dict) for field in ("schedules", "completed", "uncertain")):
+            raise MigrationError("task_engine_schema_invalid")
+        if not isinstance(state.get("runs"), list) or any(not isinstance(run, dict) for run in state["runs"]):
+            raise MigrationError("task_engine_schema_invalid")
+        for field in ("pending_tasks", "receipts", "attempts", "work", "uncertain_at",
+                      "legacy_completed", "schedule_default_imports", "deleted_schedules"):
+            if state.get(field) is not None and not isinstance(state[field], dict):
+                raise MigrationError("task_engine_schema_invalid")
+        for field in ("legacy_schedule_import_done", "offline_migration_hold"):
+            if field in state and type(state[field]) is not bool:
+                raise MigrationError("task_engine_schema_invalid")
+        for identity, row in state["schedules"].items():
+            if (not isinstance(row, dict) or row.get("id") != identity or
+                    type(row.get("enabled")) is not bool):
+                raise MigrationError("task_engine_schedule_invalid")
+        skipped = []
+    else:
+        try:
+            state = legacy_schedule.legacy_schedule_document(config)
+        except legacy_schedule.LegacyScheduleError as error:
+            raise MigrationError(str(error)) from None
+        skipped = [row["id"] for row in state["import"]["skipped"]]
+    state = copy.deepcopy(state)
+    for row in state["schedules"].values():
+        row["enabled"] = False
+    # The matching runtime snapshots old runs/plans before Register or Tick.
+    # A copied workspace must not inherit prior explicit opt-ins from another
+    # copy; only this migration control snapshot is reset, never work/history.
+    state.pop("offline_migration_pause", None)
+    state["offline_migration_hold"] = True
+    summary = {"mode": "preserved" if existing else "legacy_import", "version": 4,
+               "schedules": len(state["schedules"]), "enabled": 0,
+               "disabled_manual_placeholders": skipped, "dispatch_disabled": True,
+               "automatic_resume_disabled": True,
+               "timezone": "preserved" if existing else state["import"]["timezone"]}
+    return state, summary
+
+
+def encode_migration_engine(state: dict) -> bytes:
+    """Check both the exact copy and the snapshot added by Go on first open."""
+    def compact(value: dict) -> bytes:
+        try:
+            return json.dumps(value, ensure_ascii=False, allow_nan=False,
+                              separators=(",", ":")).encode("utf-8")
+        except (ValueError, RecursionError):
+            raise MigrationError("task_engine_schema_invalid") from None
+
+    def go_size(raw: bytes) -> int:
+        # encoding/json re-escapes these characters even in json.RawMessage.
+        return (len(raw) + 5 * sum(raw.count(c) for c in (b"<", b">", b"&"))
+                + 3 * sum(raw.count(c) for c in (b"\xe2\x80\xa8", b"\xe2\x80\xa9")))
+
+    encoded = compact(state)
+    if len(encoded) > MAX_ENGINE_BYTES:
+        raise MigrationError("task_engine_output_too_large")
+    # Mirror initializeMigrationPause without copying an earlier opt-in or
+    # adding the snapshot to the exported business document.
+    work = state.get("work") or {}
+    held = {}
+    for run in state["runs"]:
+        identity = run.get("id")
+        if not isinstance(identity, str) or not identity:
+            raise MigrationError("task_engine_schema_invalid")
+        if run.get("finished_at") is None or identity in work:
+            held[identity] = True
+    pause = compact({"runs": held, "schedules": dict.fromkeys(state["schedules"], True)})
+    if go_size(encoded) + len(b',"offline_migration_pause":') + go_size(pause) > MAX_ENGINE_BYTES:
+        raise MigrationError("task_engine_output_too_large")
+    return encoded
+
+
 def path_binding(path: Path) -> str:
     return hashlib.sha256(os.path.normcase(str(path.resolve())).encode("utf-8")).hexdigest()
 
@@ -273,7 +368,7 @@ def recognized_marker(root: Path, destination: Path, mode: str) -> dict:
     return document
 
 
-def inspect(source: Path, destination: Path) -> tuple[dict, list[tuple[Path, Path, str]], dict | None]:
+def inspect(source: Path, destination: Path) -> tuple[dict, list[tuple[Path, Path, str]], dict, bytes]:
     source = guarded_root(source, True)
     destination = guarded_root(destination, False)
     if source == destination or source in destination.parents or destination in source.parents:
@@ -420,10 +515,15 @@ def inspect(source: Path, destination: Path) -> tuple[dict, list[tuple[Path, Pat
         files.append((config_path, Path("config/config.json"), digest(config_path)))
         counts["config"]["files"] += 1
         counts["config"]["bytes"] += config_path.stat().st_size
-    key_path = config.get("api_keys_file") or "./data/api_keys.json"
-    registry = source / key_path if not Path(key_path).is_absolute() else Path(key_path)
+    # Inspect the same exported file that the copied configuration will load.
+    # The original /app/... path may not exist on this host, or may name an
+    # unrelated deployment. It is never the registry validation authority.
+    key_path = mapped.get("api_keys_file") or "./data/api_keys.json"
+    registry = source / relative_config_path(key_path, source)
     encrypted_count = 0
     if registry.exists():
+        if not any(p == registry for p, _, _ in files):
+            raise MigrationError("key_registry_not_in_copy_set")
         doc = object_file(registry)
         records = validate_registry(doc)
         encrypted_count = sum(1 for row in records if isinstance(row, dict) and row.get("encrypted_key"))
@@ -436,33 +536,28 @@ def inspect(source: Path, destination: Path) -> tuple[dict, list[tuple[Path, Pat
     inventory = hashlib.sha256()
     for _, relative, checksum in sorted(files, key=lambda item: item[1].as_posix()):
         inventory.update(relative.as_posix().encode("utf-8") + b"\0" + checksum.encode("ascii") + b"\n")
-    try:
-        legacy_plan = legacy_schedule.legacy_schedule_document(config)
-    except legacy_schedule.LegacyScheduleError as error:
-        raise MigrationError(str(error)) from None
+    engine, engine_summary = migration_engine(source, mapped)
+    engine_source = source / task_engine_path(mapped, source)
+    if engine_source.exists() and not any(p == engine_source for p, _, _ in files):
+        raise MigrationError("task_engine_not_in_copy_set")
     report = {"format": FORMAT, "mode": "dry-run", "source_unchanged": True,
               "categories": counts, "excluded": excluded, "mapped_fields": sorted(remapped),
               "mapped_from_container_absolute": sorted(mapped_from_absolute),
               "automatic_update_disabled": True, "encrypted_key_records": encrypted_count,
               "inventory_sha256": inventory.hexdigest(), "file_count": len(files),
               "source_config_sha256": digest(config_path),
-              "legacy_plan": {
-                  "schedules": len(legacy_plan["schedules"]),
-                  "enabled": sum(1 for row in legacy_plan["schedules"].values() if row["enabled"]),
-                  "disabled_manual_placeholders": [row["id"] for row in legacy_plan["import"]["skipped"]],
-                  "dispatch_disabled": True,
-                  "timezone": legacy_plan["import"]["timezone"],
-              },
+              "legacy_plan": engine_summary,
+              "task_engine": engine_summary,
               "target_task_dispatch": "disabled_until_explicit_opt_in",
               "runtime_validation": "NOT RUN", "secret_decryption_validation": "NOT RUN"}
-    return report, files, mapped, legacy_plan
+    return report, files, mapped, encode_migration_engine(engine)
 
 
 def migrate(source: Path, destination: Path, *, apply: bool = False, offline: bool = False) -> dict:
     if apply and not offline:
         raise MigrationError("apply_requires_offline_confirmed")
     source, destination = guarded_root(source, True), guarded_root(destination, False)
-    report, files, config, legacy_plan = inspect(source, destination)
+    report, files, config, engine_bytes = inspect(source, destination)
     if not apply:
         return report
     stage = destination.with_name(destination.name + ".migration-staging")
@@ -494,12 +589,11 @@ def migrate(source: Path, destination: Path, *, apply: bool = False, offline: bo
         target_config.with_suffix(".json.pre-migration").chmod(0o600)
         target_config.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         target_config.chmod(0o600)
-        # The imported schedules start disabled and contain no runs, completed
-        # markers or uncertain operations. Automatic dispatch stays off until
-        # an operator explicitly enables a plan in the new workspace.
-        engine_path = stage / "data/task-engine.json"
+        # Preserve existing ledgers, unknown actions and work cursors. Plans
+        # start disabled; the runtime's migration hold prevents startup replay.
+        engine_path = stage / task_engine_path(config, source)
         engine_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        engine_path.write_text(json.dumps(legacy_plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        engine_path.write_bytes(engine_bytes)
         engine_path.chmod(0o600)
         report["mode"] = "copied"
         write_marker(stage, report, destination, "copied")

@@ -325,6 +325,11 @@ func (s *Server) fetchTraeUserInfo(accessToken, uid string) (trae.UserInfo, erro
 // 顺带清掉同名的 .disabled 文件：同一个账号重新加号时，旧的那份禁用副本会让
 // 「已启用」与「已禁用」两份并存，之后启停/删除都会撞上「存在同名凭据」的冲突。
 func (s *Server) writeAuthDocument(finalPath string, doc map[string]any, prefix string) error {
+	unlock, err := auth.LockCredentialFile(finalPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := os.MkdirAll(s.opts.AuthDir, 0700); err != nil {
 		return err
 	}

@@ -31,6 +31,9 @@ const (
 	StatusUncertain Status = "uncertain"
 	StatusSkipped   Status = "skipped"
 	StatusManual    Status = "manual_action"
+
+	// StatusMigrationPaused is a read-only view, never a stored checkpoint.
+	StatusMigrationPaused Status = "migration_paused"
 )
 
 var (

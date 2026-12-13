@@ -28,6 +28,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"workbuddy2api/internal/auth"
 )
 
 // authFileRe 匹配账号文件名：workbuddy<uid>.json[.disabled]
@@ -229,6 +231,11 @@ func (s *AccountStore) Delete(uid string) (string, error) {
 	if entry == nil {
 		return "", fmt.Errorf("找不到账号 %s", uid)
 	}
+	unlock, err := auth.LockCredentialFile(strings.TrimSuffix(entry.Path, ".disabled"))
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	if err := os.MkdirAll(s.TrashDir, 0700); err != nil {
 		return "", err
 	}

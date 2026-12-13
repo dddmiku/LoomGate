@@ -22,6 +22,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"workbuddy2api/internal/auth"
 )
 
 // reloadAccounts 让网关**原地**重读 auths 目录，不重启进程。
@@ -126,14 +128,21 @@ func (s *Server) accountToggle(ctx context.Context, body map[string]any) map[str
 	if !wantDisabled {
 		dst = strings.TrimSuffix(src, ".disabled")
 	}
+	unlock, lockErr := auth.LockCredentialFile(strings.TrimSuffix(src, ".disabled"))
+	if lockErr != nil {
+		return map[string]any{"ok": false, "message": "账号文件暂不可更新：" + lockErr.Error()}
+	}
 	if _, err := os.Stat(dst); err == nil {
+		unlock()
 		// 同时存在启用与禁用两份：保留两份文件让人核对，不擅自覆盖。
 		return map[string]any{"ok": false,
 			"message": "存在同名的启用与禁用凭据，已保留两份文件，请先核对重复账号"}
 	}
 	if err := os.Rename(src, dst); err != nil {
+		unlock()
 		return map[string]any{"ok": false, "message": "重命名失败：" + err.Error()}
 	}
+	unlock()
 	chownApp(dst)
 	action := "禁用"
 	if !wantDisabled {

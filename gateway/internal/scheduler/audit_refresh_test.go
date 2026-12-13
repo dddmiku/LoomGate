@@ -15,6 +15,9 @@ func TestAuditCheckinRefreshSuccessResetsSessionDeadStreak(t *testing.T) {
 	a.ExpiresAt = 1
 	a.FilePath = filepath.Join(t.TempDir(), "workbuddy-test.json")
 	a.Unlock()
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
 	p.NoteSessionDead("u1")
 	p.NoteSessionDead("u1")
 	results, err := s.CheckinAll()

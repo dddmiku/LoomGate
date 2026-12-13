@@ -64,7 +64,10 @@ func geminiHistory(value, system any) ([]any, error) {
 			}
 		}
 	}
-	seen := map[string]bool{}
+	// IDs identify outstanding calls, not the entire transcript. Trae may
+	// reuse an ID on a later turn after its earlier result was paired.
+	pendingIDs := map[string]bool{}
+	callCount := 0
 	pending := []geminiPendingCall{}
 	next := 1
 	newID := func() string {
@@ -191,7 +194,7 @@ func geminiHistory(value, system any) ([]any, error) {
 				if id == "" {
 					id = newID()
 				}
-				if strings.TrimSpace(id) == "" || seen[id] || len(seen) >= 1024 {
+				if strings.TrimSpace(id) == "" || pendingIDs[id] || callCount >= 1024 {
 					return nil, fmt.Errorf("%s.functionCall.id must be unique and nonempty", pp)
 				}
 				args := call["args"]
@@ -203,7 +206,8 @@ func geminiHistory(value, system any) ([]any, error) {
 				}
 				encoded, _ := json.Marshal(args)
 				calls = append(calls, map[string]any{"id": id, "type": "function", "function": map[string]any{"name": name, "arguments": string(encoded)}})
-				seen[id] = true
+				pendingIDs[id] = true
+				callCount++
 				pending = append(pending, geminiPendingCall{id, name})
 			case part["functionResponse"] != nil:
 				if role != "user" || len(out) != 0 {
@@ -239,6 +243,7 @@ func geminiHistory(value, system any) ([]any, error) {
 				encoded, _ := json.Marshal(result["response"])
 				// response is a business object, not a media/content-block envelope.
 				messages = append(messages, map[string]any{"role": "tool", "tool_call_id": pending[match].id, "content": string(encoded)})
+				delete(pendingIDs, pending[match].id)
 				pending = append(pending[:match], pending[match+1:]...)
 				results++
 			default:

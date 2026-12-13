@@ -14,7 +14,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -64,6 +63,12 @@ type runtimeManifest struct {
 }
 
 func extractRuntimeBundle(archive string, release Release, dir string) (binary string, resultErr error) {
+	return extractRuntimeBundleForArch(archive, release, dir, runtimeArchName())
+}
+
+// A parameterized host architecture lets the real packager/loader contract run
+// on every test host without executing any cross-compiled payload.
+func extractRuntimeBundleForArch(archive string, release Release, dir, arch string) (binary string, resultErr error) {
 	// #nosec G304 -- archive is the SHA-256-verified file returned by Download in the configured update directory.
 	file, err := os.Open(archive)
 	if err != nil {
@@ -182,7 +187,7 @@ func extractRuntimeBundle(archive string, release Release, dir string) (binary s
 	if _, err := compressed.Peek(1); err != io.EOF {
 		return "", fmt.Errorf("unexpected data after gzip member")
 	}
-	if !manifestSeen || manifest.Format != 1 || manifest.OS != "linux" || manifest.Arch != runtime.GOARCH || strings.TrimPrefix(manifest.Version, "v") != strings.TrimPrefix(release.Tag, "v") {
+	if !manifestSeen || manifest.Format != 1 || manifest.OS != "linux" || !runtimeManifestArchMatches(manifest.Arch, arch) || strings.TrimPrefix(manifest.Version, "v") != strings.TrimPrefix(release.Tag, "v") {
 		return "", fmt.Errorf("runtime manifest does not match release/platform")
 	}
 	// The Doubao helper group is optional as a whole: bundles released before

@@ -9,7 +9,10 @@ import (
 	"workbuddy2api/internal/inference"
 )
 
-type dialogueFixtureProvider struct{ calls []inference.Dialogue }
+type dialogueFixtureProvider struct {
+	calls  []inference.Dialogue
+	answer string
+}
 
 func (p *dialogueFixtureProvider) Models(context.Context) ([]inference.Model, error) {
 	return []inference.Model{{ID: "doubao:synthetic:model", MultiTurn: true, Incremental: true}}, nil
@@ -19,12 +22,19 @@ func (p *dialogueFixtureProvider) Complete(context.Context, string, string) (inf
 }
 func (p *dialogueFixtureProvider) CompleteDialogue(_ context.Context, q inference.Dialogue, emit func(string) error) (inference.Result, error) {
 	p.calls = append(p.calls, q)
-	result := inference.Result{Text: "synthetic answer", ConversationRef: "dialog-00000000000000000000000000000000", Attempted: true, Acknowledged: true, Complete: true}
+	answer := p.answer
+	if answer == "" {
+		answer = "synthetic answer"
+	}
+	result := inference.Result{Text: answer, ConversationRef: "dialog-00000000000000000000000000000000", Attempted: true, Acknowledged: true, Complete: true}
 	if emit != nil {
-		if err := emit("synthetic "); err != nil {
-			return result, err
+		if p.answer == "" {
+			if err := emit("synthetic "); err != nil {
+				return result, err
+			}
+			answer = "answer"
 		}
-		if err := emit("answer"); err != nil {
+		if err := emit(answer); err != nil {
 			return result, err
 		}
 	}

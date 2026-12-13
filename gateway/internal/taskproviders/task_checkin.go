@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"workbuddy2api/internal/auth"
 	"workbuddy2api/internal/taskengine"
@@ -59,6 +60,7 @@ func newCheckinRealmModule(a *Accounts, r checkinRealm) (Module, error) {
 		},
 		up:    a.Upstream,
 		realm: r.realm,
+		now:   a.options.Now,
 	}, nil
 }
 
@@ -73,6 +75,27 @@ type checkinModule struct {
 	moduleBase
 	up    *upstream.Client
 	realm string
+	now   func() time.Time
+}
+
+func (m *checkinModule) day() string {
+	now := time.Now()
+	if m.now != nil {
+		now = m.now()
+	}
+	// Keep the same business timezone as the existing daily catalog.
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	return now.In(loc).Format("2006-01-02")
+}
+
+func (m *checkinModule) currentPeriod(t taskengine.Task) bool {
+	// Missing legacy periods cannot be inferred from today's status. Discovery
+	// supplies a period for fresh work; pending legacy instances stay unresolved.
+	return t.PeriodKey != "" && t.PeriodKey == m.day()
+}
+
+func checkinPeriodChanged() taskengine.Observation {
+	return taskengine.Observation{Phase: "blocked", Summary: "原签到任务的业务日缺失或已变化，保留原结果待核验；请读取最新任务目录。"}
 }
 
 func (m *checkinModule) matches(a *auth.Auth) bool {
@@ -91,7 +114,9 @@ func (m *checkinModule) Discover(ctx context.Context, a *auth.Auth) ([]taskengin
 	if !m.matches(a) {
 		return nil, ctx.Err()
 	}
-	return m.moduleBase.Discover(ctx, a)
+	d := m.definition
+	d.PeriodKey = m.day()
+	return []taskengine.Definition{d}, ctx.Err()
 }
 
 func (m *checkinModule) Inspect(ctx context.Context, a *auth.Auth, t taskengine.Task) (taskengine.Observation, error) {
@@ -101,11 +126,19 @@ func (m *checkinModule) Inspect(ctx context.Context, a *auth.Auth, t taskengine.
 	if m.up == nil || !m.matches(a) {
 		return taskengine.Observation{}, errors.New("checkin_unavailable")
 	}
+	if !m.currentPeriod(t) {
+		return checkinPeriodChanged(), nil
+	}
 	phase := "blocked"
 	taskProgress(ctx, "正在读取官方签到状态。")
 	s, err := m.up.TaskCheckinStatus(ctx, a)
 	if err != nil {
 		return taskengine.Observation{}, err
+	}
+	// The read itself may cross midnight. Today's done is not evidence for the
+	// captured period, even if the response was requested before midnight.
+	if !m.currentPeriod(t) {
+		return checkinPeriodChanged(), nil
 	}
 	if s.Active == nil || *s.Active {
 		phase = "ready"
@@ -138,6 +171,9 @@ func (m *checkinModule) Execute(ctx context.Context, a *auth.Auth, t taskengine.
 		return taskengine.NotSubmitted(t, taskengine.StageExecute, s), err
 	}
 	taskProgress(ctx, "正在提交一次每日签到请求；最终以官方状态复核为准。")
+	if !m.currentPeriod(t) {
+		return taskengine.NotSubmitted(t, taskengine.StageExecute, checkinPeriodChanged()), nil
+	}
 	err = m.up.TaskCheckin(ctx, a)
 	if upstream.IsAlreadyCheckin(err) {
 		taskProgress(ctx, "官方提示今日已签到，开始只读状态复核。")

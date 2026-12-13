@@ -274,6 +274,7 @@ func finishCreditRefresh(key string, flight *creditFlight, value providercatalog
 				code := value.ErrorCode
 				value = old.value
 				value.ErrorCode = code
+				value.Stale = true
 			}
 		}
 		now := time.Now()

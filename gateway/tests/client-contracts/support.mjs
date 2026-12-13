@@ -25,14 +25,17 @@ globalThis.fetch = async (input, options) => {
   );
   const encoding = request.headers.get("X-Contract-Encoding");
   if (encoding) {
-    assert(["gzip", "invalid-gzip"].includes(encoding));
+    assert(["gzip", "gzip-uncompressed", "invalid-gzip"].includes(encoding));
     const headers = new Headers(request.headers);
     headers.delete("X-Contract-Encoding");
     headers.delete("Content-Length");
     headers.set("Content-Encoding", "gzip");
     const body =
-      encoding === "gzip"
-        ? gzipSync(Buffer.from(await request.clone().arrayBuffer()))
+      encoding !== "invalid-gzip"
+        ? gzipSync(
+            Buffer.from(await request.clone().arrayBuffer()),
+            encoding === "gzip-uncompressed" ? { level: 0 } : {},
+          )
         : Buffer.from("not-a-gzip-member");
     request = new Request(request.url, {
       method: request.method,

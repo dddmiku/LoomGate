@@ -664,7 +664,7 @@ func (c *Client) fetchAsset(ctx context.Context, url, target string, assetSize i
 	}
 	req.Header.Set("User-Agent", "workbuddy2api-self-update")
 	req.Header.Set("Accept", "application/octet-stream")
-	resp, err := c.do(req)
+	resp, err := c.doAsset(req)
 	if err != nil {
 		if watchdog.fired() {
 			return "", fmt.Errorf("download asset: 连接后 %v 无数据，链路疑似中断", assetIdleTimeout)
@@ -751,10 +751,23 @@ func legacyRuntimeAssetName() string {
 // 否则「按平台找资产」的代码会在 arm 上找到裸二进制却找不到运行包，
 // 表现为「下载成功但解包时找不到本机架构的资产」。
 func runtimeArchName() string {
-	if runtime.GOARCH == "arm" {
-		return "armv" + goarmVersion()
+	return runtimeArchNameFor(runtime.GOARCH, goarmVersion())
+}
+
+func runtimeArchNameFor(goarch, goarm string) string {
+	if goarch == "arm" {
+		return "armv" + goarm
 	}
-	return runtime.GOARCH
+	return goarch
+}
+
+// Old ARM manifests used GOARCH's unqualified "arm". Keep that existing
+// acceptance, but never treat an explicitly different ARM ABI as equivalent.
+func runtimeManifestArchMatches(manifestArch, targetArch string) bool {
+	if manifestArch == targetArch {
+		return true
+	}
+	return manifestArch == "arm" && (targetArch == "armv5" || targetArch == "armv6" || targetArch == "armv7")
 }
 
 // bundleSupported 本平台是否支持「完整运行包」形式的更新。
@@ -799,6 +812,17 @@ func (c *Client) authorizedURL(target *url.URL) bool {
 }
 
 func (c *Client) do(req *http.Request) (*http.Response, error) {
+	return c.doRequest(req, false)
+}
+
+// fetchAsset supplies its total and idle deadlines through the request context.
+// Clear only the per-copy metadata timeout, retaining transport, redirect and
+// authentication policy without mutating the shared client.
+func (c *Client) doAsset(req *http.Request) (*http.Response, error) {
+	return c.doRequest(req, true)
+}
+
+func (c *Client) doRequest(req *http.Request, asset bool) (*http.Response, error) {
 	if c.Token != "" && c.authorizedURL(req.URL) {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -807,6 +831,9 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 		client = &http.Client{Timeout: apiTimeout}
 	}
 	copy := *client
+	if asset {
+		copy.Timeout = 0
+	}
 	previous := copy.CheckRedirect
 	copy.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if previous != nil {

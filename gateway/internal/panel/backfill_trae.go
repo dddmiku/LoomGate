@@ -22,8 +22,10 @@ package panel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"workbuddy2api/internal/auth"
@@ -104,9 +106,43 @@ func writeAuthDocAtomic(path string, doc map[string]any) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp := path + ".tmp-backfill"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	expected, err := auth.Parse(raw)
+	if err != nil {
 		return err
+	}
+	expected.FilePath = path
+	unlock, err := auth.LockCredentialFile(strings.TrimSuffix(path, ".disabled"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	currentRaw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	current, err := auth.Parse(currentRaw)
+	if err != nil {
+		return errors.New("credential_file_invalid")
+	}
+	current.FilePath = path
+	if current.CredentialRevision() != expected.CredentialRevision() {
+		return auth.ErrCredentialFileChanged
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".profile-backfill-*")
+	if err != nil {
+		return err
+	}
+	tmp := file.Name()
+	defer os.Remove(tmp)
+	if _, err = file.Write(raw); err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 	return os.Rename(tmp, path)
 }

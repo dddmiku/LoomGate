@@ -62,6 +62,9 @@ func taskSelectionsOverlap(a string, as []string, b string, bs []string) bool {
 // manual verification are unchanged.
 func (e *Engine) deferredActiveLocked(s Schedule) bool {
 	for _, run := range e.state.Runs {
+		if migrationRunPaused(e.state, run.ID) {
+			continue
+		}
 		if run.ProviderID == s.ProviderID && (run.FinishedAt == nil || e.running[run.ID] != nil) && accountScopesOverlap(run.AccountIDs, s.AccountIDs) && taskSelectionsOverlap(run.TaskKey, run.TaskSequence, s.TaskKey, s.TaskSequence) {
 			return true
 		}
@@ -108,7 +111,7 @@ func (e *Engine) tickDeferred(now time.Time) error {
 		adapter, ok := e.adapters[plan.ProviderID].(DeferredRequestAdapter)
 		// A pending account must not indefinitely block unrelated accounts in
 		// an all-accounts plan. Recheck pending work per candidate below.
-		if !ok || !plan.Enabled || e.deferredActiveLocked(plan) || len(plan.AccountIDs) == 1 && e.deferredPendingLocked(plan) {
+		if !ok || !plan.Enabled || migrationSchedulePaused(e.state, plan.ID) || e.deferredActiveLocked(plan) || len(plan.AccountIDs) == 1 && e.deferredPendingLocked(plan) {
 			continue
 		}
 		s := sources[plan.ProviderID]
@@ -156,7 +159,7 @@ func (e *Engine) tickDeferred(now time.Time) error {
 			seen[key] = true
 			e.mu.Lock()
 			plan, ok := e.state.Schedules[request.ScheduleID]
-			allowed := ok && !e.closed && !e.draining && plan.Enabled && plan.ProviderID == id && taskIncluded(plan.TaskKey, plan.TaskSequence, request.TaskKey) && (len(plan.AccountIDs) == 0 || contains(plan.AccountIDs, request.AccountIDs[0]))
+			allowed := ok && !e.closed && !e.draining && plan.Enabled && !migrationSchedulePaused(e.state, plan.ID) && plan.ProviderID == id && taskIncluded(plan.TaskKey, plan.TaskSequence, request.TaskKey) && (len(plan.AccountIDs) == 0 || contains(plan.AccountIDs, request.AccountIDs[0]))
 			if allowed {
 				probe := Schedule{ProviderID: id, TaskKey: request.TaskKey, AccountIDs: request.AccountIDs}
 				allowed = !e.deferredActiveLocked(probe) && !e.deferredPendingLocked(probe)

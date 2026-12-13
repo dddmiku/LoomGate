@@ -14,8 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -254,6 +254,9 @@ func newTraeS(t *testing.T, stub *traeCheckinStub, dir string) (*Scheduler, *poo
 		t.Fatalf("构造 trae 账号失败：%v", err)
 	}
 	a.FilePath = filepath.Join(t.TempDir(), "a.json")
+	if err := a.SaveAtomic(); err != nil {
+		t.Fatal(err)
+	}
 
 	p := pool.New("")
 	p.Add(a)

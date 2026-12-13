@@ -50,7 +50,7 @@
     return legacy[key]||key;
   }
   const routes = {overview:['','工作台','先处理需要关注的事项。'], providers:['CONNECTIONS','服务接入','按服务查看已接入账号与真实可用能力。'], accounts:['IDENTITIES','账号','集中查看启用状态、积分与最近模型活动。'], credits:['CREDITS','积分详情','按到期紧迫度查看余额，找出即将作废的积分。'], tasks:['AUTOMATION','任务','按分区查看任务、定时与运行状态。'], runs:['ACTIVITY','执行记录','查看每次派发、执行与服务端复核的结果。'], usage:['OBSERVABILITY','用量','查看网关累计请求与上游报告的用量。'], logs:['REQUEST HISTORY','请求记录','按请求查看模型、状态和耗时，不展示消息内容。'], keys:['API KEYS','API 密钥','用于调用模型接口的密钥；与面板登录账号无关。'], migration:['MIGRATION','迁移','只读核对迁移标记与工具状态；导入需离线确认。'], settings:['PREFERENCES','工作区设置','管理显示偏好、会话与迁移准备。']};
-  const labels = {ready:'目录已同步',stale:'旧缓存',unavailable:'暂不可用',disabled:'已停用',queued:'等待执行',running:'执行中',succeeded:'已核验完成',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过',manual_action:'需要人工',discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
+  const labels = {ready:'目录已同步',stale:'旧缓存',unavailable:'暂不可用',disabled:'已停用',queued:'等待执行',running:'执行中',migration_paused:'迁移暂停',succeeded:'已核验完成',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过',manual_action:'需要人工',discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
   const errorLabels = {login_required:'登录已失效，请在对应服务重新登录。',doubao_no_account:'尚未添加豆包账号，请导入 Cookie。',doubao_session_invalid:'豆包 Cookie 无效或已过期，请重新导入。',doubao_empty_answer:'上游返回了空回答，请重试。',access_token_expired:'访问令牌已过期，请重新导入 AutoClaw 凭证。',autoclaw_no_account:'尚未添加 AutoClaw 账号。',autoclaw_session_invalid:'AutoClaw 凭证无效，请重新导入。',autoclaw_empty_answer:'上游返回了空回答，请重试。',accounts_unavailable:'账号存储读取失败，请检查服务状态。',catalog_timeout:'目录读取超时，请稍后重试。',migration_timeout:'迁移预检超时：旧工作区可能过大或磁盘较慢，未写入任何文件；可改为在命令行离线执行预检。',catalog_failed:'目录读取失败，请稍后重试。',catalog_unavailable:'上游目录暂不可用。',account_not_found:'账号已不存在，请刷新账号列表。',schedule_not_saved:'计划未保存，请检查时间、时区和任务范围。',run_rejected:'执行请求未被接受，可能已有任务正在运行。',authentication_busy:'该服务还有一个登录窗口未结束，请先完成或取消它，再添加下一个账号。',authentication_request_invalid:'登录请求无效，请重新选择服务与登录方式。',authentication_not_found:'该登录流程已不存在，请重新发起。',authentication_storage_unavailable:'登录状态存储不可用，请检查服务状态。',operation_unconfirmed:'操作结果未确认，请核验官方界面后取消或重新接入。',account_save_failed:'账号保存失败，请检查服务状态。',provider_vault_unavailable:'账号库不可用，登录结果未能保存。',unauthorized:'管理会话已过期，请重新登录。'};
   Object.assign(errorLabels,{desktop_cleanup_uncertain:'客户端清理状态未确认，请检查官方客户端后再试。',desktop_ownership_lost:'本次连接的归属已变化，请重新连接官方客户端。',desktop_submission_uncertain:'请求可能已提交，请先核对官方服务状态，避免重复提交。',composer_not_empty:'官方客户端有未发送内容，请先保留或处理草稿。',desktop_model_unavailable:'当前账号的实时目录中没有此模型，请刷新目录。',desktop_native_tools_unsupported:'该请求需要官方任务运行时，但当前选择或任务上下文不匹配，未发送。',provider_output_budget_unsupported:'官方签名请求没有可兑现的输出 token 上限，本次未发送。',provider_system_instructions_unsupported:'官方签名构造器没有可验证的系统指令字段，本次未发送。'});
   const badge = (value, text) => `<span class="badge ${['failed','unavailable','uncertain'].includes(value)?'bad':['stale','manual_action'].includes(value)?'warn':['disabled','skipped','canceled'].includes(value)?'neutral':''}" data-status="${esc(value)}">${esc(text || labels[value] || value)}</span>`;
@@ -60,6 +60,13 @@
   const options = (rows, value) => rows.map(([id,name]) => `<option value="${esc(id)}" ${id===value?'selected':''}>${esc(name)}</option>`).join('');
   const providerName = id => state.providers?.find(p=>p.id===id)?.name || id;
   const creditIsPending=c=>Boolean(c?.pending||c?.error_code==='credit_pending');
+  // 旧版快照只有错误码。仅临期查询失败时，仍可统计钱包余额（包括 0）。
+  function currentCredit(c){
+    if(!c||c.stale||creditIsPending(c))return null;
+    if(c.error_code==='autoclaw_expiring_unavailable')return {remain:c.remain};
+    if(c.error_code||c.error||c.ok===false)return null;
+    return c;
+  }
   const creditAmount=(amount,complete)=>typeof amount==='number'?`${complete?'':'≥ '}${number(amount)}`:'未知';
   function providerCreditRows(st){
     const rows=[];
@@ -68,7 +75,13 @@
       const accounts=(st?.accounts||[]).filter(a=>{const provider=String(a.provider||'').toLowerCase();if((provider&&provider!==id)||/doubao/i.test(a.domain||''))return false;return id==='trae'?(a.realm==='trae'||/trae/i.test(a.domain||'')):(a.realm==='cn'||a.realm==='global'||(!a.realm&&!/trae/i.test(a.domain||'')));});
       if(!accounts.length) continue;
       let remain=0,expiring=0,ok=0,expiringOK=0,failed=0;
-      for(const a of accounts){const c=a.credits||{};if(typeof c.remain==='number'){remain+=c.remain;ok++;}else if(c.error||c.ok===false)failed++;if(typeof c.remain==='number'&&typeof c.expiring==='number'){expiring+=c.expiring;expiringOK++;}}
+      for(const a of accounts){
+        const c=currentCredit(a.credits);
+        if(!c){if(a.credits&&!creditIsPending(a.credits))failed++;continue;}
+        if(!Number.isFinite(c.remain))continue;
+        remain+=c.remain;ok++;
+        if(Number.isFinite(c.expiring)){expiring+=c.expiring;expiringOK++;}
+      }
       rows.push({id,label,remain:ok?remain:null,expiring:expiringOK?expiring:null,accounts:accounts.length,ok,failed,unknown:accounts.length-ok-failed,complete:ok===accounts.length,expiringComplete:expiringOK===accounts.length});
     }
     for(const p of (state.providers||[])){
@@ -105,11 +118,11 @@
     if(!rows.length) return '';
     let remain=0,expiring=0,ok=0,expiringKnown=0,pending=0,failed=0,unknown=0;
     for(const a of rows){
-      const c=a.credits;
-      if(typeof c?.remain==='number'){ok++;remain+=c.remain;if(typeof c.expiring==='number'){expiringKnown++;expiring+=c.expiring;}}
-      else if(creditIsPending(c)&&querying) pending++;
-      else if(creditIsPending(c)) unknown++;
-      else if(c?.error_code||c?.error||c?.ok===false) failed++;
+      const c=currentCredit(a.credits);
+      if(Number.isFinite(c?.remain)){ok++;remain+=c.remain;if(Number.isFinite(c.expiring)){expiringKnown++;expiring+=c.expiring;}}
+      else if(creditIsPending(a.credits)&&querying) pending++;
+      else if(creditIsPending(a.credits)) unknown++;
+      else if(a.credits&&!c) failed++;
       else unknown++;
     }
     const partial=ok<rows.length;
@@ -120,16 +133,20 @@
     return `<section class="ov-panel account-credit-summary"><div class="ov-ph"><h2>当前服务积分</h2><span>${esc(status)}</span></div><div class="ov-cells"><div><span>总余额${partial?'（已知下限）':''}</span><b>${balance}</b></div><div><span>即将过期${expiringKnown<rows.length?'（已知下限）':''}</span><b class="${expiring?'warn':''}">${expiringText}</b></div><div><span>已读取账号</span><b>${ok} / ${rows.length}</b></div><div><span>未知 / 失败</span><b>${unknown+pending+failed+expiringUnknown}</b></div></div></section>`;
   }
   function accountCreditCell(credit,querying){
-    const hasBalance=typeof credit?.remain==='number';
+    const current=currentCredit(credit);
+    const hasBalance=Number.isFinite(current?.remain);
+    if(!current&&Number.isFinite(credit?.remain)){
+      const status=creditIsPending(credit)?(querying?'查询中':'未读取'):'刷新失败';
+      return `<span>${number(credit.remain)}</span><p class="muted">${status}，显示上次余额</p>`;
+    }
     let amount='未读取';
     if(hasBalance)amount=number(credit.remain);
     else if(creditIsPending(credit)){if(querying)amount='查询中';}
     else if(credit?.error_code==='upstream_not_reported')amount='上游未返回';
     else if(credit?.error_code||credit?.error||credit?.ok===false)amount='读取失败';
-    const expiryText=credit?.expiring_text||(typeof credit?.expiry==='string'&&credit.expiry?(credit.fetched_at?credit.expiry:date(credit.expiry)):null);
-    const expiry=typeof credit?.expiring==='number'?credit.expiring>0?`<p class="credit-expiring" data-expiring="${esc(credit.expiring)}">其中 ${number(credit.expiring)} 即将过期${expiryText?' · '+esc(expiryText):''}</p>`:'':typeof credit?.remain==='number'?'<p class="muted">临期积分未知</p>':'';
-    const stale=hasBalance&&credit.error_code&&credit.error_code!=='autoclaw_expiring_unavailable'&&!creditIsPending(credit);
-    return `<span class="${hasBalance?'':'muted'}">${amount}</span>${stale?'<p class="muted">刷新失败，显示上次余额</p>':''}${expiry}`;
+    const expiryText=current?.expiring_text||(typeof current?.expiry==='string'&&current.expiry?(current.fetched_at?current.expiry:date(current.expiry)):null);
+    const expiry=Number.isFinite(current?.expiring)?current.expiring>0?`<p class="credit-expiring" data-expiring="${esc(current.expiring)}">其中 ${number(current.expiring)} 即将过期${expiryText?' · '+esc(expiryText):''}</p>`:'':hasBalance?'<p class="muted">临期积分未知</p>':'';
+    return `<span class="${hasBalance?'':'muted'}">${amount}</span>${expiry}`;
   }
   function providerFilter(id, value) {
     return `<div class="provider-filter"><span id="${id}-label" class="filter-label">服务</span><div id="${id}" class="provider-choices" role="group" aria-labelledby="${id}-label">${(state.providers||[]).map(p=>`<button type="button" data-provider-choice="${esc(p.id)}" aria-pressed="${p.id===value}">${esc(p.name)}</button>`).join('')}</div></div>`;
@@ -351,6 +368,32 @@
       .map(([id, name]) => render(id, name, totals[id]));
     return rows.length ? `<div class="ov-realms">${rows.join('')}</div>` : '';
   }
+  function readPendingActions(work){
+    // Missing fields mean an older/incomplete server response, never zero and
+    // never a reason to count historical uncertain runs.
+    const complete=Array.isArray(work?.pending_actions)&&Number.isInteger(work?.pending_unidentified_count)&&work.pending_unidentified_count>=0;
+    state.pendingActions=complete?work.pending_actions:null;
+    state.pendingUnidentified=complete?work.pending_unidentified_count:null;
+  }
+  function pendingNotice(){
+    if(!state.pendingActions)return notice('待确认状态未读取，请刷新状态或检查服务版本。');
+    const groups=new Map();
+    for(const item of state.pendingActions){
+      const key=item.provider_id+'\u0000'+item.task_key;
+      if(!groups.has(key))groups.set(key,{provider:item.provider_id,key:item.task_key,name:item.task_name,items:[]});
+      groups.get(key).items.push(item);
+    }
+    state.pendingGroups=[...groups.values()];
+    const rows=state.pendingGroups.map((group,index)=>{
+      const accounts=new Set(group.items.map(item=>item.account_id));
+      const times=group.items.map(item=>item.uncertain_at).filter(value=>typeof value==='string'&&!value.startsWith('0001-')&&Number.isFinite(Date.parse(value))).sort((a,b)=>Date.parse(b)-Date.parse(a));
+      const name=group.name||taskLabel(group.provider,'',group.key);
+      const stages={discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
+      return `<details data-pending-task="${esc(group.key)}"><summary><strong>${esc(name)}</strong> · ${accounts.size} 个账号待确认${group.items.length!==accounts.size?` · ${group.items.length} 笔`:''}<span class="small muted"> · ${esc(providerName(group.provider))} · ${times.length?'最近 '+esc(date(times[0])):'时间未记录'} · 查看详情</span></summary><div class="section-gap">${table(['账号标识','原任务周期','原阶段','待确认时间'],group.items.map(item=>[esc(item.account_id),esc(item.period_key||'周期未记录'),esc(stages[item.stage]||item.stage||'阶段未记录'),esc(item.uncertain_at&&!item.uncertain_at.startsWith('0001-')&&Number.isFinite(Date.parse(item.uncertain_at))?date(item.uncertain_at):'时间未记录')]))}<p class="small muted">请核对对应账号的官方状态。下方日志只显示此任务最近一轮执行，可能属于其他周期或账号。</p>${button('pending-log','查看最近一轮日志',`data-pending-index="${index}"`,'quiet compact')}</div></details>`;
+    });
+    if(state.pendingUnidentified)rows.push(`<p>${state.pendingUnidentified} 笔待确认记录缺少任务或账号信息；保留原状态，请核对本地任务状态记录。</p>`);
+    return rows.length?`<section class="notice warn" aria-label="当前待确认事项">${rows.join('')}</section>`:'';
+  }
   async function overview() {
     const generation=state.version;
     const [work, snap] = await Promise.allSettled([api('workbench'), api('state')]);
@@ -358,6 +401,7 @@
     const schedules = work.status === 'fulfilled' ? (work.value.schedules || []) : [];
     const rows = work.status === 'fulfilled' ? (work.value.runs || []) : [];
     state.runs = rows;
+    readPendingActions(work.status==='fulfilled'?work.value:null);
     let st = snap.status === 'fulfilled' ? snap.value : null;
     // 池数据缺失时不能显示成 0/0「全部可用」——那读起来像一切正常，实际是还不知道。
     const pool = st && st.pool ? st.pool : {};
@@ -372,17 +416,17 @@
       : `${healthy} / ${total} 可用`;
     const poolTone = total === null ? '' : (total > 0 && healthy === total ? 'ok' : (healthy ? 'warn' : 'bad'));
     const running = rows.filter(r => r.status === 'running' || r.status === 'queued').length;
-    const unconfirmed = rows.filter(r => r.status === 'uncertain').length;
     const enabledPlans = schedules.filter(s => s.enabled).length;
     const pendingAutoClaw=()=>state.providers.some(p=>p.id==='autoclaw'&&p.accounts?.total>0&&!p.error_code&&p.credit_totals?.unknown>0);
     let pendingLegacy=Boolean(st?.creditPending),pendingAuto=pendingAutoClaw();
     const creditRows=()=>providerCreditRows(st);
     const creditMetric=()=>metricCard('积分服务',String(creditRows().filter(r=>r.accounts>0).length),'','按供应商列示');
+    const paused = rows.filter(r => r.status === 'migration_paused').length;
     const metrics = [
       metricCard('已启用账号', String(enabledActive), `/ ${totalActive}`, state.providers.length ? `${state.providers.length} 个服务` : ''),
       metricCard('账号池', total === null ? '—' : String(healthy === null ? 0 : healthy), total === null ? '' : `/ ${total}`, poolSub, poolTone),
       `<div id="overview-credit-metric">${creditMetric()}</div>`,
-      metricCard('启用计划', String(enabledPlans), `/ ${schedules.length}`, running ? `${running} 个正在执行` : (unconfirmed ? `${unconfirmed} 个待复核` : ''), unconfirmed ? 'warn' : ''),
+      metricCard('启用计划', String(enabledPlans), `/ ${schedules.length}`, running ? `${running} 个正在执行` : ''),
     ].join('');
     const poolPanel = total === null
       ? `<div class="ov-empty">${st ? '正在读取账号池…' : '未读取到账号池状态'}</div>`
@@ -399,10 +443,11 @@
            return `<div class="ov-realm"><span>${esc(name)}</span><b>${h === null ? '—' : h}${t === null ? '' : ` / ${t}`}</b></div>`;
          })}`;
     const notes = [];
-    if (unconfirmed) notes.push(notice(`有 ${unconfirmed} 次执行结果未确认。请先核验官方状态，不要直接重复提交。`, 'warn'));
+    notes.push(pendingNotice());
     if (st && st.pendingRestart) notes.push(notice('有账号变更尚未生效，重启网关后生效。', 'warn'));
     $('#view').innerHTML = heading(button('reload', '刷新状态', '', 'quiet')) +
       notes.join('') + `<div data-workspace-overview><div class="ov-metrics">${metrics}</div>` +
+      (paused ? notice(`有 ${paused} 个迁移暂停的任务，原进度已保留，不会自动继续执行。`) : '') +
       `<div class="ov-pairs">
          <section class="ov-panel"><div class="ov-ph"><h2>账号池</h2><span>按区域</span></div>${poolPanel}</section>
          <section class="ov-panel"><div class="ov-ph"><h2>积分</h2><span>按供应商</span></div><div id="overview-provider-credits">${providerCreditPanel(creditRows(),pendingLegacy,pendingAuto)}</div></section>
@@ -578,6 +623,7 @@
     }
     state.schedules=(work.schedules||[]).filter(s=>s.provider_id===state.taskProvider);
     state.runs=work.runs||[];
+    readPendingActions(work);
     state.taskAccounts=accounts.filter(a=>a.enabled);
     paintTaskList(workFailed);
   }
@@ -596,24 +642,48 @@
     const guard=$('#task-guard');if(!guard)return;
     guard.innerHTML=sessionStorage.getItem('loomgate.unconfirmedRun')?notice('上次执行请求结果未确认。请核对执行时间、服务和账号；不要直接重复提交。','warn')+button('review-submission','核对后解除提交保护'):'';
   }
-  // planLatestRun 取这条计划最近一次执行。手动运行（schedule_id 为空）也算，
-  // 因为它同样证明了「这条定时对应的工作现在是什么状态」。
+  // 手动运行可归入相同工作与账号范围；其他计划的执行不借用。
+  // 子账号/子任务的重试只证明部分范围，独立展示，绝不覆盖整范围结果。
+  function planRunCoverage(plan,run){
+    if(run.provider_id!==plan.provider_id||run.schedule_id&&run.schedule_id!==plan.id)return '';
+    const selectors=value=>value.task_sequence?.length?value.task_sequence:[value.task_key||'*'];
+    const wanted=selectors(plan),actual=selectors(run);
+    const sameWork=wanted.length===actual.length&&wanted.every((key,i)=>key===actual[i]);
+    if(!sameWork){
+      if(!actual.every(key=>wanted.some(pattern=>planKeyMatches(pattern,key))))return '';
+      // 相同流水线调换顺序也不是这条计划的执行。
+      if(wanted.length===actual.length&&wanted.every(key=>actual.includes(key)))return '';
+    }
+    const accounts=new Set(plan.account_ids||[]),ran=new Set(run.account_ids||[]);
+    if(accounts.size&&(!ran.size||[...ran].some(id=>!accounts.has(id))))return '';
+    const sameAccounts=accounts.size===ran.size&&[...accounts].every(id=>ran.has(id));
+    return sameWork&&sameAccounts?'full':'partial';
+  }
   function planLatestRun(plan){
-    const rows=(state.runs||[]).filter(r=>r.provider_id===plan.provider_id&&planKeyMatches(plan.task_key,r.task_key));
-    return rows[0]||null;
+    return (state.runs||[]).find(run=>planRunCoverage(plan,run)==='full')||null;
   }
   // 上次执行结果：任务页唯一保留的「状态」信息。它来自引擎自己记录的运行，
   // 不需要任何上游请求，因此永远有确定答案（要么有一条记录，要么明说没有）。
   // 状态词单独一套：labels 是给「目录/连接」用的（succeeded 读作「已核验完成」），
   // 放在执行记录里会被读成「核验了什么」，这里按运行语义重新措辞。
-  const runStatusText={queued:'排队中',running:'执行中',succeeded:'成功',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过'};
+  const runStatusText={queued:'排队中',running:'执行中',migration_paused:'迁移暂停',succeeded:'成功',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过'};
   function planLastRunCell(plan){
     const run=planLatestRun(plan);
-    if(!run)return '<span class="small muted">尚未执行</span>';
-    const when=shortTime(run.finished_at||run.started_at);
-    const text=runStatusText[run.status]||run.status||'未知';
-    const tone=run.status==='succeeded'?'ready':run.status==='failed'?'failed':run.status==='uncertain'?'stale':run.status==='running'?'ready':'neutral';
-    return `<span data-plan-last-run="${esc(run.status||'')}">${badge(tone,text)}<p class="small muted">${esc(when)}</p></span>`;
+    const rows=state.runs||[],before=run?rows.slice(0,rows.indexOf(run)):rows;
+    const partial=before.find(item=>planRunCoverage(plan,item)==='partial');
+    const render=(item,part=false)=>{
+      const when=shortTime(item.finished_at||item.started_at);
+      const text=runStatusText[item.status]||item.status||'未知';
+      const tone=item.status==='succeeded'?'ready':item.status==='failed'?'failed':item.status==='uncertain'?'stale':item.status==='running'?'ready':'neutral';
+      return `<span ${part?'data-plan-partial-run':'data-plan-last-run'}="${esc(item.status||'')}">${part?'<p class="small muted">最近部分范围执行</p>':''}${badge(tone,text)}<p class="small muted">${esc(when)}</p></span>`;
+    };
+    return (run?render(run):`<span class="small muted">${partial?'尚无整范围执行':'尚未执行'}</span>`)+(partial?render(partial,true):'');
+  }
+  function planPendingText(plan){
+    const pending=(state.pendingActions||[]).some(item=>item.provider_id===plan.provider_id&&
+      (plan.task_sequence?.length?plan.task_sequence:[plan.task_key]).some(key=>planKeyMatches(key,item.task_key))&&
+      (!plan.account_ids?.length||plan.account_ids.includes(item.account_id)));
+    return pending?' · 已提交，等官方回执':'';
   }
   function paintTaskList(workFailed=false){
     const list=$('#task-list');
@@ -639,15 +709,14 @@
       const totalAccounts=state.taskAccounts.length;
       rows.push(`<tr class="task-section"><th colspan="5">${esc(label)}<span class="small muted"> · ${plans.length} 项任务 · ${totalAccounts} 个已启用账号</span></th></tr>`);
       for(const plan of plans){
-        const pending=(state.runs||[]).some(r=>r.provider_id===plan.provider_id&&planKeyMatches(plan.task_key,r.task_key)&&r.status==='uncertain');
         const name=taskLabel(plan.provider_id,'',plan.task_key);
         const idx=state.planRows.length;
         state.planRows.push({plan});
         const disabled=!plan.enabled;
         rows.push(`<tr data-plan-row="${esc(plan.id)}" data-task="${esc(plan.task_key)}" class="${disabled?'plan-paused':''}">
           <td class="log-expander" data-label=""><button type="button" data-action="task-log" data-plan-index="${idx}" aria-expanded="false" aria-label="展开最近执行日志">▸</button></td>
-          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span>${pending?' · 已提交，等官方回执':''}</p></td>
-          <td data-label="上次执行">${planLastRunCell(plan)}</td>
+          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span><span data-plan-pending>${planPendingText(plan)}</span></p></td>
+          <td data-label="上次执行" data-plan-history>${planLastRunCell(plan)}</td>
           <td data-label="定时" data-plan-timing><strong>${esc(scheduleText(plan))}</strong><p class="small muted">${esc(plan.timezone||'')}</p></td>
           <td data-label="状态"><button type="button" class="switch ${plan.enabled?'on':''}" role="switch" aria-checked="${plan.enabled?'true':'false'}" aria-label="${esc(name)}定时${plan.enabled?'已启用':'已暂停'}" data-action="toggle-schedule" data-index="${state.schedules.indexOf(plan)}" data-lock><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-text">${plan.enabled?'已启用':'已暂停'}</span></button></td>
           <td data-label="操作"><div class="actions">${button('run-plan','运行',`data-plan-index="${idx}"`,'compact')}${button('edit-plan-time','定时',`data-plan-index="${idx}"`,'quiet compact')}${button('task-log','日志',`data-plan-index="${idx}"`,'quiet compact')}</div></td>
@@ -657,7 +726,7 @@
     // 任务页只列任务与计划。执行历史在「执行记录」页；任务输出日志在每行的「日志」里。
     list.innerHTML=`<div class="task-table-wrap"><table class="task-table"><thead><tr><th></th><th>任务</th><th>上次执行</th><th>定时</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
-  const taskErrors={provider_rejected:'官方服务拒绝了此操作',operation_unconfirmed:'操作结果未确认',account_identity_changed:'账号或绑定发生变化',authentication_required:'需要重新登录',task_expired:'任务标识已过期',operation_not_eligible:'当前尚不满足操作条件',provider_busy:'官方客户端正忙',upstream_failed:'上游操作未成功'};
+  const taskErrors={provider_rejected:'官方服务拒绝了此操作',upstream_gateway_rejected:'上游网关入口拒绝访问',operation_unconfirmed:'操作结果未确认',account_identity_changed:'账号或绑定发生变化',authentication_required:'需要重新登录',task_expired:'任务标识已过期',operation_not_eligible:'当前尚不满足操作条件',provider_busy:'官方客户端正忙',upstream_failed:'上游操作未成功'};
   // 「日志」显示任务自己的输出（旧版行为）：最近一次运行的文本行，而不是
   // 结构化步骤表。每个任务把日志写在 data/task-logs/<key>.json，服务端读回
   // 最近一次执行的行；任务正在跑时继续刷新。
@@ -669,7 +738,7 @@
     // 与旧版一致：标题「任务日志 · <任务名>」，副标题只写「运行中…」或
     // 「最近一次 MM-DD HH:MM」；正文是一整块等宽、可滚动的文本。
     openDialog(`任务日志 · ${taskLabel(provider,'',key)}`,
-      `<div class="task-log-dialog"><div class="task-log-head"><span class="task-log-status" role="status" aria-live="polite"></span><button type="button" data-action="task-log-refresh" class="quiet compact" aria-label="刷新日志">刷新</button></div><pre class="task-log-output" id="task-log-body" role="log" tabindex="0">加载中…</pre></div>`);
+      `${planRow.pendingContext?'<p class="notice">这里显示此任务最近一轮日志，可能属于其他周期或账号；原待确认事项请返回首页详情核对。</p>':''}<div class="task-log-dialog"><div class="task-log-head"><span class="task-log-status" role="status" aria-live="polite"></span><button type="button" data-action="task-log-refresh" class="quiet compact" aria-label="刷新日志">刷新</button></div><pre class="task-log-output" id="task-log-body" role="log" tabindex="0">加载中…</pre></div>`);
     $('#dialog').dataset.taskLog='1';
     const generation=state.taskLogGeneration;
     let timer=null,lastSig='',running=false,requestSequence=0;
@@ -811,9 +880,14 @@
   // 必须原样带回，否则一次改时间就会把迁移来源抹掉（rename/badge 也随之消失）。
   function cleanSchedule(s) {return {id:s.id,provider_id:s.provider_id,task_key:s.task_key,...(Array.isArray(s.task_sequence)&&s.task_sequence.length?{task_sequence:s.task_sequence}:{}),account_ids:s.account_ids || [],...(s.weekdays?.length?{weekdays:s.weekdays}:{}),hours:s.hours,minute:s.minute,timezone:s.timezone,enabled:s.enabled,once_per_day:s.once_per_day,legacy_enabled:s.legacy_enabled};}
   async function verifySchedule(schedule){
+    const generation=state.version;
     const data=await api('workbench',{signal:null});
     const saved=(data.schedules||[]).find(item=>item.id===schedule.id);
     if(!saved||JSON.stringify(cleanSchedule(saved))!==JSON.stringify(cleanSchedule(schedule)))throw new APIError('request_failed',502);
+    if(generation===state.version&&state.taskProvider===saved.provider_id&&$('#task-list')){
+      readPendingActions(data);
+      if(Array.isArray(data.runs))state.runs=data.runs;
+    }
     return saved;
   }
 
@@ -825,6 +899,10 @@
     if(timing){$('strong',timing).textContent=scheduleText(schedule);$('p',timing).textContent=schedule.timezone||'';}
     const frequency=row.querySelector('[data-plan-frequency]');
     if(frequency)frequency.textContent=schedule.weekdays?.length?'每周':schedule.once_per_day?'每日':'按计划';
+    const pending=row.querySelector('[data-plan-pending]');
+    if(pending)pending.textContent=planPendingText(schedule);
+    const history=row.querySelector('[data-plan-history]');
+    if(history)history.innerHTML=planLastRunCell(schedule);
     const toggle=row.querySelector('[data-action="toggle-schedule"]');
     if(toggle){
       toggle.classList.toggle('on',!!schedule.enabled);
@@ -1772,16 +1850,18 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
   const CREDIT_REALM_ORDER = ['cn', 'global', 'trae', 'autoclaw'];
   const CREDIT_REALM_NAME = {cn:'国内区', global:'国际区', trae:'Trae', autoclaw:'AutoClaw'};
 
-  // expiryOf 把 credits.expiry 归一成分档 + 合计。缺分档时全 0，由调用方回落到
-  // credits.expiring（旧网关只给标量合计）。
+  // 分档的零值与缺失值分开保存。只有各档都返回且覆盖余额，才可断言无到期积分。
   function expiryOf(credit){
-    const e = credit?.expiry || {};
-    const out = {sum:0, next_end:e.next_end || ''};
+    const e = credit?.expiry && typeof credit.expiry==='object' ? credit.expiry : {};
+    const out = {sum:0, complete:false, next_end:''};
     for(const b of EXPIRY_BUCKETS){
-      const v = Number(e[b.key]) || 0;
+      const v = typeof e[b.key]==='number'&&Number.isFinite(e[b.key])&&e[b.key]>=0?e[b.key]:null;
       out[b.key] = v;
-      out.sum += v;
+      if(v!==null)out.sum += v;
     }
+    out.complete=EXPIRY_BUCKETS.every(b=>out[b.key]!==null)&&(!creditHasBalance(credit)||out.sum===credit.remain);
+    if(typeof e.next_end==='string'&&!e.next_end.startsWith('0001-')&&Number.isFinite(Date.parse(e.next_end)))out.next_end=e.next_end;
+    out.noExpiry=out.complete&&out.sum===out.unlimited;
     return out;
   }
 
@@ -1789,25 +1869,50 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
   // 优先用分档；分档缺失时回落到 credits.expiring 标量——旧数据/旧网关只给标量，
   // 硬走分档会把「有积分要作废」显示成 0。
   function expiringSoon(credit, days){
-    if(!credit) return 0;
-    const e = credit.expiry;
-    if(e && typeof e === 'object'){
-      const hasBucket = EXPIRY_BUCKETS.some(b => (Number(e[b.key]) || 0) > 0);
-      if(hasBucket){
-        let sum = 0;
-        for(const b of EXPIRY_BUCKETS){
-          if(b.key === 'later' || b.key === 'unlimited') continue;
-          const d = parseInt(b.label, 10); // "1 天内" → 1
-          if(d <= days) sum += Number(e[b.key]) || 0;
-        }
-        return sum;
+    if(!credit) return null;
+    const e = expiryOf(credit);
+    if(e.complete){
+      let sum = 0;
+      for(const b of EXPIRY_BUCKETS){
+        if(b.key === 'later' || b.key === 'unlimited') continue;
+        if(parseInt(b.label,10)<=days)sum+=e[b.key];
       }
+      return sum;
     }
-    return typeof credit.expiring === 'number' ? credit.expiring : 0;
+    return typeof credit.expiring === 'number'&&Number.isFinite(credit.expiring)&&credit.expiring>=0?credit.expiring:null;
   }
 
   function creditHasBalance(credit){
-    return credit && typeof credit.remain === 'number';
+    return credit && typeof credit.remain === 'number' && Number.isFinite(credit.remain);
+  }
+
+  function creditExpirySummary(rows){
+    const out={soon:0,soonKnown:0,soonUnknown:0,nextEnd:'',nextUnknown:0};
+    for(const a of rows){
+      const soon=expiringSoon(a.credits,7),e=expiryOf(a.credits);
+      if(soon===null)out.soonUnknown++;else{out.soon+=soon;out.soonKnown++;}
+      if(e.next_end){if(!out.nextEnd||Date.parse(e.next_end)<Date.parse(out.nextEnd))out.nextEnd=e.next_end;}
+      else if(!e.noExpiry)out.nextUnknown++;
+    }
+    return out;
+  }
+  function creditSoonText(summary,incomplete=false){
+    if(!summary.soonKnown||((incomplete||summary.soonUnknown)&&summary.soon===0))return '未知';
+    return `${summary.soonUnknown||incomplete?'≥ ':''}${number(summary.soon)}`;
+  }
+  function compareCreditRows(x,y,sort){
+    if(sort==='name')return String(x.nickname||x.id).localeCompare(String(y.nickname||y.id),'zh-CN');
+    if(sort==='remain'){
+      const a=creditHasBalance(x.credits)?x.credits.remain:null,b=creditHasBalance(y.credits)?y.credits.remain:null;
+      return a===null?(b===null?0:-1):b===null?1:b-a;
+    }
+    if(sort==='next'){
+      const a=expiryOf(x.credits),b=expiryOf(y.credits);
+      const rank=e=>e.next_end?1:e.noExpiry?2:0;
+      return rank(a)-rank(b)||(a.next_end&&b.next_end?Date.parse(a.next_end)-Date.parse(b.next_end):0);
+    }
+    const a=expiringSoon(x.credits,7),b=expiringSoon(y.credits,7);
+    return a===null?(b===null?0:-1):b===null?1:b-a;
   }
 
   async function creditsPage(){
@@ -1823,9 +1928,8 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
       `</div>` +
       `<div id="credits-list" class="loading">正在读取积分…</div>`);
     const head = $('#credits-head'), bars = $('#credits-bars'), list = $('#credits-list');
-    // 筛选状态只活在本页（state.creditRealm / creditQuery / creditSort）。
-    // 不写进 URL：切走再回来重置成「全部」是合理默认，和账号页一致。
-    let allRows = [], waiting = false;
+    // 回读只更新数据区；筛选控件、输入值和焦点由当前页面持有。
+    let allRows = [], waiting = false, readbackEnded = false;
     // 三域一起取：这一页的目的就是横向比较「哪个域的积分要浪费了」。
     // 注意 accountsFor 的参数是 **provider id**（workbuddy/trae/autoclaw），不是
     // realm（cn/global/trae）。早期版本误传 realm，导致 workbuddy 的 cn 与 global
@@ -1834,20 +1938,36 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     // 另一条同样致命：/api/state 的积分缓存是「普通读取立即返回快照」——首次
     // 访问（缓存冷）返回的是 accounts:[] + creditPending:true，必须像账号页那样
     // 轮询补取。否则用户第一次点进来永远看到「暂无积分数据」。
-    let querying = false;
+    const sources = ['workbuddy','trae','autoclaw'];
+    let failed = [], incomplete = false;
     const load = async () => {
-      let pending = false;
-      const perProvider = await Promise.all(['workbuddy','trae','autoclaw'].map(async provider => {
-        try{
-          const rows = await accountsFor(provider, undefined, data => {
-            if(data?.creditPending) pending = true;
-          });
-          // realm 只用于分组展示。workbuddy 的账号自带 cn/global；trae 与 autoclaw
-          // 各自只有一个域，直接用 provider 当分组键，不要伪造 realm。
-          return rows.map(a => ({...a, provider, realm:a.realm || provider}));
-        }catch(e){ if(e.name === 'AbortError') throw e; return []; }
+      const results = await Promise.allSettled(sources.map(async provider => {
+        let cold = false;
+        const rows = await accountsFor(provider, undefined, data => { cold=Boolean(data?.creditPending); });
+        return {pending:cold||rows.some(a=>creditIsPending(a.credits)),
+          rows:rows.map(a=>{
+            const credits=currentCredit(a.credits);
+            return {...a,provider,realm:a.realm||provider,credits,
+              previousCredits:credits?null:a.credits,pending:creditIsPending(a.credits)};
+          })};
       }));
-      return {rows: perProvider.flat(), pending};
+      const failures = [], rows = [];
+      let pending = false;
+      for(const [index,result] of results.entries()){
+        if(result.status==='fulfilled'){
+          rows.push(...result.value.rows);
+          pending ||= result.value.pending;
+          continue;
+        }
+        const provider=sources[index];
+        failures.push(providerName(provider));
+        // 回读失败时保留账号行与筛选。旧余额仅供对照，不计入本次合计。
+        if(result.reason?.status===401||result.reason?.status===403)continue;
+        for(const row of allRows.filter(a=>a.provider===provider)){
+          rows.push({...row,previousCredits:row.credits||row.previousCredits,credits:null,pending:false});
+        }
+      }
+      return {rows,pending,failures};
     };
     // 域筛选：只显示当前数据里真的有的域，避免出现点了没结果的空按钮。
     // 「全部」永远在第一位，计数用全量而不是筛选后的子集。
@@ -1867,41 +1987,48 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
         draw(allRows, waiting);
       };
     };
-    const draw = (rows, waiting) => {
+    const draw = (rows, queryingNow) => {
       if(generation !== state.version) return;
-      // 注意：filter 的回调拿到的是**整行**，不是 row.credits。直接写
-      // rows.filter(creditHasBalance) 会把 credit 形参当成行对象，row.remain
-      // 恒为 undefined，于是所有账号都被过滤掉——页面显示「暂无积分数据」，
-      // 而网络请求全部 200、数据完好。2026-12-10 实测缺陷。
-      const all = rows.filter(a => creditHasBalance(a.credits));
-      allRows = all;
+      waiting=Boolean(queryingNow);
+      allRows=rows;
+      const all=rows,knownBalances=rows.filter(a => creditHasBalance(a.credits));
+      const failureText=failed.length?`${failed.join('、')} 读取失败`:'';
       if(!all.length){
         head.innerHTML = ''; bars.innerHTML = ''; drawRealmFilter();
-        list.innerHTML = waiting
+        list.innerHTML = (failureText?notice(failureText+'，请刷新重试。','warn'):'') + (waiting
           ? '<div class="loading">正在统计积分…首次查询约需几秒，完成后自动刷新。</div>'
-          : empty('暂无积分数据','账号积分需要先接入并启用账号；首次查询约需几秒。');
+          : readbackEnded ? empty('积分信息未读全','自动回读已结束，请刷新重试。')
+          : failed.length ? '' : empty('暂无积分数据','账号积分需要先接入并启用账号；首次查询约需几秒。'));
         return;
       }
       // 顶部三张卡与分档条始终按**全量**统计：它们是「整个账号池」的画像，
       // 跟着筛选变会让用户以为总余额只有当前筛选的那几个号。
       const total = {sum:0};
-      let remain = 0, soon7 = 0, nextEnd = '';
+      let remain = 0;
       for(const a of all){
         const e = expiryOf(a.credits);
-        for(const b of EXPIRY_BUCKETS) total[b.key] = (total[b.key] || 0) + e[b.key];
+        for(const b of EXPIRY_BUCKETS) total[b.key] = (total[b.key] || 0) + (e[b.key]??0);
         total.sum += e.sum;
-        remain += a.credits.remain;
-        soon7 += expiringSoon(a.credits, 7);
-        if(e.next_end && (!nextEnd || new Date(e.next_end) < new Date(nextEnd))) nextEnd = e.next_end;
+        if(creditHasBalance(a.credits))remain+=a.credits.remain;
       }
+      const summary=creditExpirySummary(all),soon7=summary.soon,nextEnd=summary.nextEnd;
+      const pendingCount=all.filter(a=>a.pending).length;
+      const partialBalance=incomplete||knownBalances.length<all.length;
+      const balanceText=knownBalances.length?`${partialBalance?'≥ ':''}${number(remain)}`:'未知';
+      const balanceStatus=[`${knownBalances.length}/${all.length} 个账号取到`,failureText,
+        waiting?`${pendingCount||'余额'} 查询中`:readbackEnded?'自动回读已结束，请刷新重试':''].filter(Boolean).join(' · ');
       const pctSoon = remain ? Math.round(soon7 / remain * 100) : 0;
+      const soonGap=summary.soonUnknown?`${summary.soonUnknown} 个账号到期额未知`:incomplete?'部分服务到期额未知':'';
+      const nextGap=summary.nextUnknown?`${summary.nextUnknown} 个账号到期时间未知`:incomplete?'部分服务到期时间未知':'';
+      const soonNote=soonGap ? soonGap+(summary.soonKnown&&soon7>0?'，显示已知下限':'')
+        : soon7===0?'暂无即将作废的积分':partialBalance?'到期即作废':`占剩余 ${pctSoon}%，到期即作废`;
       head.innerHTML =
-        `<div class="metric"><div class="k">7 天内到期</div><div class="v"><b>${number(soon7)}</b><small>积分</small></div>` +
-        `<div class="s ${soon7 > 0 ? 'warn' : ''}">${soon7 > 0 ? `占剩余 ${pctSoon}%，到期即作废` : '暂无即将作废的积分'}</div></div>` +
-        `<div class="metric"><div class="k">剩余合计</div><div class="v"><b>${number(remain)}</b><small>积分</small></div>` +
-        `<div class="s">${all.length} 个账号取到</div></div>` +
-        `<div class="metric"><div class="k">最近一次到期</div><div class="v"><b>${nextEnd ? date(nextEnd).replace(/\s.*$/, '') : '—'}</b></div>` +
-        `<div class="s">${nextEnd ? date(nextEnd) : '无到期积分'}</div></div>`;
+        `<div class="metric"><div class="k">7 天内到期</div><div class="v"><b>${creditSoonText(summary,incomplete)}</b><small>积分</small></div>` +
+        `<div class="s ${soon7 > 0||soonGap ? 'warn' : ''}">${esc(soonNote)}</div></div>` +
+        `<div class="metric"><div class="k">剩余合计</div><div class="v"><b>${balanceText}</b><small>积分</small></div>` +
+        `<div class="s">${esc(balanceStatus)}</div></div>` +
+        `<div class="metric"><div class="k">${nextGap?'已知最近到期':'最近一次到期'}</div><div class="v"><b>${nextEnd ? date(nextEnd).replace(/\s.*$/, '') : nextGap?'未知':'—'}</b></div>` +
+        `<div class="s">${nextGap || (nextEnd ? date(nextEnd) : '无到期积分')}</div></div>`;
       // 分档条：把余额按紧迫度铺开，一眼看出「多少要作废」。
       // 上游目前多数账号只给 remain 标量、不给 expiry 分档；那种情况下六档全 0，
       // 这里就整块不渲染——比画六条 0% 的空条更有用。
@@ -1909,15 +2036,15 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
         const v = total[b.key] || 0;
         if(!v) return '';
         const pct = remain ? v / remain * 100 : 0;
-        return `<div class="exp-bar ${b.cls}"><div class="exp-bar-h"><span>${esc(b.label)}</span><b>${number(v)}</b></div>` +
+        const partial=partialBalance||all.some(a=>expiryOf(a.credits)[b.key]===null);
+        return `<div class="exp-bar ${b.cls}"><div class="exp-bar-h"><span>${esc(b.label)}</span><b>${partial?'≥ ':''}${number(v)}</b></div>` +
           `<div class="exp-bar-t"><i style="width:${Math.max(1, Math.round(pct))}%"></i></div>` +
-          `<div class="exp-bar-s">${pct.toFixed(pct < 10 ? 1 : 0)}%</div></div>`;
+          `<div class="exp-bar-s">${partial?'部分账号已知':pct.toFixed(pct < 10 ? 1 : 0)+'%'}</div></div>`;
       }).join('');
       bars.innerHTML = barHTML;
       drawRealmFilter();
       // 只保留本次确有余额的档位列——全铺出来是一堵灰墙，有数字的那格反而被淹没。
       const cols = EXPIRY_BUCKETS.filter(b => (total[b.key] || 0) > 0);
-      const showNext = cols.some(b => b.key !== 'unlimited');
       // 筛选与排序只作用于账号表。
       const realm = state.creditRealm || '';
       const query = (state.creditQuery || '').toLowerCase();
@@ -1925,37 +2052,30 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
         (!realm || a.realm === realm) &&
         (!query || (a.id + ' ' + (a.nickname || '') + ' ' + (a.mobile || '')).toLowerCase().includes(query)));
       const sort = state.creditSort || 'expiring';
-      const sorted = filtered.slice().sort((x, y) => {
-        if(sort === 'remain') return (y.credits.remain || 0) - (x.credits.remain || 0);
-        if(sort === 'next'){
-          const tx = expiryOf(x.credits).next_end, ty = expiryOf(y.credits).next_end;
-          if(!tx && !ty) return 0;
-          if(!tx) return 1;
-          if(!ty) return -1;
-          return new Date(tx) - new Date(ty);
-        }
-        if(sort === 'name') return String(x.nickname || x.id).localeCompare(String(y.nickname || y.id), 'zh-CN');
-        return expiringSoon(y.credits, 7) - expiringSoon(x.credits, 7);
-      });
+      const sorted = filtered.slice().sort((x,y)=>compareCreditRows(x,y,sort));
       const rows2 = sorted;
       const groups = CREDIT_REALM_ORDER.filter(r => rows2.some(a => a.realm === r));
       for(const r of new Set(rows2.map(a => a.realm))) if(!groups.includes(r)) groups.push(r);
-      const header = `<tr><th>账号</th><th class="r">剩余</th>${cols.map(b => `<th class="r">${esc(b.label)}</th>`).join('')}${showNext ? '<th>最近到期</th>' : ''}</tr>`;
+      const header = `<tr><th>账号</th><th class="r">剩余</th><th>7 天内到期</th>${cols.map(b => `<th class="r">${esc(b.label)}</th>`).join('')}<th>最近到期</th></tr>`;
       const body = groups.map(realm => {
         const mine = rows2.filter(a => a.realm === realm);
         if(!mine.length) return '';
-        const part = mine.reduce((s, a) => s + expiringSoon(a.credits, 7), 0);
-        const groupRow = `<tr class="group"><td colspan="${2 + cols.length + (showNext ? 1 : 0)}">${esc(CREDIT_REALM_NAME[realm] || realm)}` +
-          `<span class="small muted"> · ${mine.length} 个账号 · 7 天内到期 ${number(part)}</span></td></tr>`;
+        const part=creditExpirySummary(mine);
+        const groupRow = `<tr class="group"><td colspan="${4 + cols.length}">${esc(CREDIT_REALM_NAME[realm] || realm)}` +
+          `<span class="small muted"> · ${mine.length} 个账号 · 7 天内到期 ${creditSoonText(part)}${part.soonUnknown?` · ${part.soonUnknown} 个账号到期额未知`:''}</span></td></tr>`;
         return groupRow + mine.map(a => {
           const e = expiryOf(a.credits);
-          const cells = cols.map(b => `<td class="r">${e[b.key] ? number(e[b.key]) : '—'}</td>`).join('');
-          return `<tr><td><strong>${esc(a.nickname || a.id)}</strong><p class="small muted">${esc(a.id.slice(0, 8))}</p></td>` +
-            `<td class="r"><strong>${number(a.credits.remain)}</strong></td>${cells}` +
-            `${showNext ? `<td class="small">${e.next_end ? date(e.next_end) : '—'}</td>` : ''}</tr>`;
+          const cells = cols.map(b => `<td class="r">${e[b.key]===null?'未知':number(e[b.key])}</td>`).join('');
+          const soon=expiringSoon(a.credits,7);
+          const missing=a.pending&&waiting?'查询中':'未知';
+          const balance=creditHasBalance(a.credits)?number(a.credits.remain):creditHasBalance(a.previousCredits)
+            ?`${missing}（上次快照 ${number(a.previousCredits.remain)}）`:missing;
+          return `<tr data-credit-row="${esc(a.id)}"><td><strong>${esc(a.nickname || a.id)}</strong><p class="small muted">${esc(a.id.slice(0, 8))}</p></td>` +
+            `<td class="r"><strong>${balance}</strong></td><td>7 天内到期 ${soon===null?'未知':number(soon)}</td>${cells}` +
+            `<td class="small">${e.next_end ? date(e.next_end) : e.noExpiry?'无到期积分':'到期时间未知'}</td></tr>`;
         }).join('');
       }).join('');
-      list.innerHTML = `<div class="table-wrap"><table><thead>${header}</thead><tbody>${body}</tbody></table></div>`;
+      list.innerHTML = `${['expiring','next'].includes(sort)?'<p class="small muted">每个区域内，未知到期信息优先列出，待核对后再安排使用。</p>':''}<div class="table-wrap"><table><thead>${header}</thead><tbody>${body}</tbody></table></div>`;
     };
     const search = $('#credits-search');
     if(search){
@@ -1967,22 +2087,23 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
       sortSelect.value = state.creditSort || 'expiring';
       sortSelect.onchange = e => { state.creditSort = e.target.value; draw(allRows, waiting); };
     }
+    // 未返回任何账号的冷快照也会影响全量判断。停止轮询不等于数据已完整。
+    const paintSnapshot = (result,canRetry,initial=false) => {
+      failed=result?.failures||sources.map(providerName);
+      const more=Boolean(result?.pending)&&canRetry;
+      incomplete=failed.length>0||Boolean(result?.pending);
+      readbackEnded=!initial&&!more&&incomplete;
+      draw(result?result.rows:allRows,more);
+      return more;
+    };
     const first = await load();
     if(generation !== state.version) return;
-    querying = first.pending;
-    draw(first.rows, querying);
-    if(!querying) return;
+    if(!paintSnapshot(first,true,true))return;
     // 缓存冷：按账号页同一套退避回读，最多 7 次。只做普通快照读，不走 refresh=1
     // （那会让每次轮询都打一次上游）。
     scheduleCreditReadback(
       () => generation === state.version && state.route === 'credits',
-      async () => load(),
-      result => {
-        if(!result) return false;
-        querying = result.pending;
-        draw(result.rows, querying);
-        return querying;
-      });
+      load, paintSnapshot);
   }
 
   const renderers={overview,providers:services,accounts,credits:creditsPage,tasks,schedules:tasks,runs:tasks,usage,logs,keys:keyPage,migration,settings};
@@ -2045,6 +2166,11 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     if(name==='model-refresh'){toast('模型目录页已移除；密钥编辑里的模型选择器仍会读取实时目录。');return;}
     if(name==='connection-help'){openDialog('账号接入状态',notice('账号状态来自真实后端。WorkBuddy 支持扫码/短信登录与重新连接；AutoClaw 是纯 HTTP 模型调用，只需导入一次凭证即可，不创建任何会话、不依赖客户端。只有在服务确认需要人工操作时才会发起对应流程。','')+'<p class="muted">登录流程需要真实扫码或验证码时，界面会显示明确步骤；不会在后台静默重试已成功的操作。</p>');return;}
     if(name==='open-runs'){location.hash='tasks';return;}
+    if(name==='pending-log'){
+      const group=state.pendingGroups?.[Number(element.dataset.pendingIndex)];
+      if(group)await openPlanLog({plan:{provider_id:group.provider,task_key:group.key},pendingContext:true});
+      return;
+    }
     if(name==='task-log'){await openPlanLog(state.planRows?.[Number(element.dataset.planIndex)]);return;}
     if(name==='run-plan'){
       const row=state.planRows?.[Number(element.dataset.planIndex)];
