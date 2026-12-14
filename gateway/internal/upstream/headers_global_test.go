@@ -10,14 +10,12 @@ import (
 
 // globalUAString global realm 默认出站 UA。
 //
-// 2026-10-29 双端抓包实测（V5.9.3）：
+// 2026-12-15 最新客户端源码确证（global WorkBuddy AI 5.12.5 `buildVlmGatewayHeaders`）：
 //
-//	global → `WorkBuddy/5.9.3 workbuddy-ai/5.9.3 CLI/2.165.0`
-//	CN     → `WorkBuddy/5.9.3 WorkBuddy/5.9.3 CLI/2.165.0`
+//	[`WorkBuddy/${n}`, `WorkBuddy/${n}`, `CLI/${r}`].join(` `)
 //
-// 第二段按 realm 分流：国际版用**全小写连字符** `workbuddy-ai`，国内版沿用
-// `WorkBuddy`。此前两 realm 同形（2026-09-17 对 5.5.2 抓包的结论）已被实测推翻。
-const globalUAString = "WorkBuddy/" + defaultClientVersion + " workbuddy-ai/" + defaultClientVersion + " CLI/" + defaultCliVersion
+// 第二段**恒为 `WorkBuddy`**，不再有 `workbuddy-ai`（5.9.x 抓包的旧形态）。
+const globalUAString = "WorkBuddy/" + defaultClientVersionGlobal + " WorkBuddy/" + defaultClientVersionGlobal + " CLI/" + defaultCliVersionGlobal
 
 // TestChatHeadersGlobalRealm global 账号的 chat 请求头对齐 intl 三件套：
 //  1. UA 用官方国际版实测形态 `WorkBuddy/<v> WorkBuddy/<v> CLI/<cli>`；
@@ -140,8 +138,8 @@ func TestChatHeadersCNNoEnterpriseZeroRegression(t *testing.T) {
 	}
 }
 
-// TestDefaultWorkBuddyUAForGlobal UA 单元级断言：第二段按 realm 分流
-// （global → `workbuddy-ai`，cn → `WorkBuddy`），版本覆盖仍生效。
+// TestDefaultWorkBuddyUAForGlobal UA 单元级断言：第二段两 realm 恒为 `WorkBuddy`，
+// 只有版本号按 realm 分（CN 5.13.1 / global 5.12.5），显式覆盖仍生效。
 func TestDefaultWorkBuddyUAForGlobal(t *testing.T) {
 	c := &Client{}
 	if got := c.defaultWorkBuddyUAFor(&auth.Auth{}); got != defaultUAString {
@@ -150,10 +148,10 @@ func TestDefaultWorkBuddyUAForGlobal(t *testing.T) {
 	if got := c.defaultWorkBuddyUAFor(&auth.Auth{Domain: "www.workbuddy.ai"}); got != globalUAString {
 		t.Errorf("defaultWorkBuddyUAFor(global) = %q want %q", got, globalUAString)
 	}
-	// version 覆盖仍生效：平台段跟随 clientVersion。
-	c2 := &Client{ClientVersion: "6.0.0"}
-	if got := c2.defaultWorkBuddyUAFor(&auth.Auth{Domain: "www.workbuddy.ai"}); got != "WorkBuddy/6.0.0 workbuddy-ai/6.0.0 CLI/"+defaultCliVersion {
-		t.Errorf("defaultWorkBuddyUAFor(global, v6) = %q", got)
+	// 显式版本覆盖两 realm 同时生效，平台段不变。
+	c2 := &Client{ClientVersion: "6.0.0", CliVersion: "9.9.9"}
+	if got := c2.defaultWorkBuddyUAFor(&auth.Auth{Domain: "www.workbuddy.ai"}); got != "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/9.9.9" {
+		t.Errorf("defaultWorkBuddyUAFor(global, override) = %q", got)
 	}
 }
 

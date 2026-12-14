@@ -36,10 +36,13 @@ const (
 	// 注意国际版第二段是**小写连字符** `workbuddy-ai`（与首段 `WorkBuddy` 不同大小写），
 	// 见 defaultWorkBuddyUAFor。
 	//
-	// 2026-12-03 双端安装包核对（本机 WorkBuddy 5.12.3 / WorkBuddy AI 5.12.3）：
-	//   两端 versions/5.12.3/resources/install-manifest.json 均为 appVersion 5.12.3，
-	//   内置 @genie/agent-cli 均为 2.181.0（CN 与 AI 一致）。
-	defaultClientVersion = "5.12.3"
+	// 2026-12-15 双端安装包核对（用户当日更新的最新客户端）：
+	//   CN     D:\Program Files\WorkBuddy\versions\5.13.1    appVersion 5.13.1
+	//   global C:\Program Files\WorkBuddyAI\versions\5.12.5  appVersion 5.12.5
+	// 内置 @genie/agent-cli：CN 2.185.0 / global 2.181.0。
+	// 版本段过旧本身就是指纹：上游按 UA 解析客户端版本，5.12.3 已是旧版。
+	defaultClientVersionCN     = "5.13.1"
+	defaultClientVersionGlobal = "5.12.5"
 	// defaultCliVersion 出站 UA 中 `CLI/<ver>` 段版本。对齐官方内置 CLI
 	// （cli/package.json publishConfig.customPackage.version）。
 	//
@@ -49,8 +52,9 @@ const (
 	//
 	// 2026-10-17 再次抓包：随 5.8.x 升级到 2.161.0（双端一致）。
 	//
-	// 2026-12-03：5.12.3 分发包内置 @genie/agent-cli 2.181.0（双端一致）。
-	defaultCliVersion = "2.181.0"
+	// 2026-12-15：CN 5.13.1 内置 @genie/agent-cli 2.185.0，global 5.12.5 内置 2.181.0。
+	defaultCliVersionCN     = "2.185.0"
+	defaultCliVersionGlobal = "2.181.0"
 
 	originRefererCN     = "https://www.codebuddy.cn"
 	originRefererGlobal = "https://www.workbuddy.ai"
@@ -66,44 +70,43 @@ func originRefererFor(a *auth.Auth) string {
 }
 
 // clientVersion 生效的 WorkBuddy 客户端版本：Client.ClientVersion 非空则取之，
-// 否则内置默认 defaultClientVersion。
-func (c *Client) clientVersion() string {
+// 否则按 realm 取内置默认（CN 5.13.1 / global 5.12.5）。
+func (c *Client) clientVersion(a *auth.Auth) string {
 	if c != nil && c.ClientVersion != "" {
 		return c.ClientVersion
 	}
-	return defaultClientVersion
+	if a != nil && a.IsGlobal() {
+		return defaultClientVersionGlobal
+	}
+	return defaultClientVersionCN
 }
 
-// cliVersion 生效的 CLI 版本：Client.CliVersion 非空则取之，否则内置默认 defaultCliVersion。
-func (c *Client) cliVersion() string {
+// cliVersion 生效的 CLI 版本：Client.CliVersion 非空则取之，否则按 realm 取内置默认
+// （CN 2.185.0 / global 2.181.0）。
+func (c *Client) cliVersion(a *auth.Auth) string {
 	if c != nil && c.CliVersion != "" {
 		return c.CliVersion
 	}
-	return defaultCliVersion
+	if a != nil && a.IsGlobal() {
+		return defaultCliVersionGlobal
+	}
+	return defaultCliVersionCN
 }
 
-// defaultWorkBuddyUAFor 组装默认客户端出站 UA（官方桌面端 RestOperations 层形状）：
-// `WorkBuddy/<clientVersion> <platformSegment> CLI/<cliVersion>`。
+// defaultWorkBuddyUAFor 组装默认客户端出站 UA：
+// `WorkBuddy/<clientVersion> WorkBuddy/<clientVersion> CLI/<cliVersion>`。
 //
-// platformSegment（第二段）按 realm 分：
-//   - CN        → `WorkBuddy/<ver>`（大小写与首段相同）
-//   - global     → `workbuddy-ai/<ver>`（**全小写连字符**）
+// 2026-12-15 双端最新客户端源码确证（CN 5.13.1 / global 5.12.5 的
+// `buildVlmGatewayHeaders`，两个 realm 走同一份代码）：
 //
-// 2026-10-17 双端抓包实测：
+//	t[`User-Agent`] = [`WorkBuddy/${n}`, `WorkBuddy/${n}`, ...(r ? [`CLI/${r}`] : [])].join(` `)
 //
-//	CN   5.8.3：`WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0`
-//	global 5.8.4：`WorkBuddy/5.8.4 workbuddy-ai/5.8.4 CLI/2.161.0`
-//
-// 此前实现让两 realm 同用 `WorkBuddy` 段（2026-09-17 对 5.5.2 抓包时的结论），
-// 但本次实测确认国际版已改为小写连字符形态——这是「完整伪装」里唯一与 realm
-// 相关的形状差异。UA 不参与渠道校验（实测 4 组全过），但对齐官方形态无害。
+// 即第二段**恒为 `WorkBuddy`**，不再按 realm 分叉成 `workbuddy-ai`。旧实现在
+// global 发 `workbuddy-ai`（来自 5.8.x 抓包），在当前版本上是官方不会产生的形态。
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
-	platform := "WorkBuddy"
-	if a != nil && a.IsGlobal() {
-		platform = "workbuddy-ai"
-	}
-	return "WorkBuddy/" + c.clientVersion() + " " + platform + "/" + c.clientVersion() +
-		" CLI/" + c.cliVersion()
+	version := c.clientVersion(a)
+	return "WorkBuddy/" + version + " WorkBuddy/" + version +
+		" CLI/" + c.cliVersion(a)
 }
 
 // userAgent 返回当前出站 UA（客户端出站路径：chat/refresh/FetchModels）。
@@ -123,11 +126,11 @@ func (c *Client) userAgent(a *auth.Auth) string {
 // 为 `WorkBuddy/<pkgVer>`，RestOperations 层的 CLI 扩展段被业务层固化覆盖掉）。
 // 默认（client_name 空）即生效（伪造官方桌面端指纹）；
 // 显式 client_name="SaaS" 则不设 UA（还原旧行为，Go 默认 UA）。
-func (c *Client) billingUA() string {
+func (c *Client) billingUA(a *auth.Auth) string {
 	if c == nil || c.attributionClientName() == "SaaS" {
 		return ""
 	}
-	return "WorkBuddy/" + c.clientVersion()
+	return "WorkBuddy/" + c.clientVersion(a)
 }
 
 // resolveDeviceToken 解析本次请求的 X-Device-Token 取值。
@@ -393,7 +396,7 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	// 识别 client，避免上游用量统计里 client/agentPurpose 为空。来源 xiaofan6ya/converter.py。
 	// 默认（ClientName 空）即伪造 WorkBuddy 桌面端头组（见 injectAttribution）；
 	// 显式 ClientName="SaaS" 还原旧行为（仅 X-Product="SaaS"）。
-	c.injectAttribution(req)
+	c.injectAttribution(req, a)
 	// 意图/角色头与 SDK 指纹头：官方 CLI 每条模型请求固定携带（见两个 injector 注释，
 	// 取值来自 2026-09-17 国际版客户端抓包）。补齐后网关出站头组与官方客户端同形。
 	c.injectAgentIntentHeaders(req)
@@ -447,12 +450,22 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 			// convReqID 被入站污染成非 32 hex（含横线/超长）：仍必须发，回落消息级。
 			conversationID = uuidFormatted(messageID)
 		}
+		// 零值 meta 兜底时 convReqID 与 messageID 同源，会把 X-Conversation-ID 与
+		// X-Conversation-Message-ID 发成同值——官方客户端这两者语义不同（会话级 vs
+		// 消息级），同值是绝不会出现的形态。此处再派生一个独立 UUID。
+		if conversationID == uuidFormatted(messageID) {
+			conversationID = uuidFormatted(session.NewMessageID())
+		}
 	}
 	req.Header.Set("X-Conversation-ID", conversationID)
 	req.Header.Set("X-Conversation-Request-ID", convReqID)
-	req.Header.Set("X-Conversation-Message-ID", messageID)
-	req.Header.Set("X-Request-ID", messageID)
-	req.Header.Set("X-Root-Request-ID", convReqID)
+	// 2026-12-15 双端最新客户端源码确证（applyGatewayHeaders）：
+	//   e.set(`X-Conversation-Message-ID`, (0,randomUUID)())
+	//   e.set(`X-Request-ID`, (0,randomUUID)())
+	// 即**带横线的 UUID**，不是 32 hex。旧实现发无横线 32 hex，是客户端不会产生的形态。
+	// X-Root-Request-ID 在最新源码里**完全不存在**，故不再发送。
+	req.Header.Set("X-Conversation-Message-ID", uuidFormatted(messageID))
+	req.Header.Set("X-Request-ID", uuidFormatted(messageID))
 	traceID := meta.TraceID
 	if traceID == "" {
 		traceID = convReqID
@@ -476,18 +489,9 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta) {
 	req.Header.Set("X-B3-ParentSpanId", parentSpan)
 	req.Header.Set("traceparent", "00-"+b3Trace+"-"+spanID+"-01")
 	req.Header.Set("b3", b3Trace+"-"+spanID+"-1-"+parentSpan)
-	// baggage：W3C 传播头，官方客户端每次 chat 必发（2026-10-29 V5.9.3 抓包
-	// _wb_capture_new 033/039，两 realm 同形）：
-	//
-	//	baggage: buddyId=,buddyName=,codebuddy.session_id=<UUID>,
-	//	         codebuddy.conversation_request_id=<convReqID>
-	//
-	// buddyId / buddyName 在个人账号下恒为空（企业账号才有值，网关无该信息，
-	// 与官方个人账号同形）；session_id 用 X-Conversation-ID 的值（官方此处
-	// 与 X-Conversation-ID 一致，见 033 的 1a9795d6-… 两处同值）；
-	// conversation_request_id 用聚合主键，与 X-Conversation-Request-ID 同值。
-	req.Header.Set("baggage", "buddyId=,buddyName=,codebuddy.session_id="+conversationID+
-		",codebuddy.conversation_request_id="+convReqID)
+	// baggage：2026-12-15 最新客户端源码里 chat 出站**不再发送**（all `baggage`
+	// 命中都在 IPC/entitlement 透传层，不在 applyGatewayHeaders）。旧实现按 5.9.x
+	// 抓包补发，属于当前版本不会出现的头，已移除。
 }
 
 // uuidFormatted 把 32 hex 渲染成官方 X-Conversation-ID 的带横线 UUID 形态
@@ -583,7 +587,7 @@ func (c *Client) attributionClientName() string {
 // X-IDE-* 仍用产品名 `WorkBuddy`，与抓包中的 `X-IDE-Type: WorkBuddy` /
 // `X-IDE-Name: WorkBuddy` 一致。显式 ClientName="SaaS" 还原旧行为（仅 X-Product="SaaS"，
 // 不设 X-IDE-*）；配其他值则 X-IDE-* 三头跟随该值，X-Product 仍为 "SaaS"。
-func (c *Client) injectAttribution(req *http.Request) {
+func (c *Client) injectAttribution(req *http.Request, a *auth.Auth) {
 	name := c.attributionClientName()
 	if name == "SaaS" {
 		req.Header.Set("X-Product", "SaaS")
@@ -592,23 +596,22 @@ func (c *Client) injectAttribution(req *http.Request) {
 	req.Header.Set("X-Agent-Purpose", "conversation")
 	req.Header.Set("X-IDE-Name", name)
 	req.Header.Set("X-IDE-Type", name)
-	req.Header.Set("X-IDE-Version", c.clientVersion())
+	req.Header.Set("X-IDE-Version", c.clientVersion(a))
 	req.Header.Set("X-Product", "SaaS")
 }
 
-// injectAgentIntentHeaders 注入官方 CLI 在每次模型请求上固定携带的意图/角色头：
-//   - X-Agent-Intent:  craft      当前交互模式（default 模式，超时/自动档同值）
-//   - X-Agent-Type:    main       顶层会话 agent（subagent 为 "subagent"，团队为 "team"）
-//   - X-Agent-Runtime: local-agent 运行时形态（2026-10-29 V5.9.3 抓包新增）
+// injectAgentIntentHeaders 注入官方客户端 chat 请求携带的意图头。
 //
-// 取值来自国际版客户端抓包原文（2026-09-17 CLI host 实发 /v2/chat/completions），
-// X-Agent-Runtime 来自 2026-10-29 V5.9.3 双域抓包（_wb_capture_new 033/039，
-// 两 realm 同为 `local-agent`）。缺这些头时上游后台按未知来源归类，且与官方
-// 客户端指纹不一致，故默认补齐。
+// 2026-12-15 双端最新客户端源码确证（CN 5.13.1 / global 5.12.5 的
+// `applyGatewayHeaders`，两 realm 同一份实现）：
+//
+//	e.set(`X-Agent-Intent`,`craft`), e.set(`X-Agent-Purpose`,`conversation`)
+//
+// 只有这两条。旧实现额外发 X-Agent-Type 与 X-Agent-Runtime——它们来自 5.9.x
+// 抓包，**当前客户端源码里已完全不存在**（全仓 grep 命中 0）。上游按客户端
+// 版本解析请求形态，多出的头正是「不是这个版本的客户端」的硬证据。
 func (c *Client) injectAgentIntentHeaders(req *http.Request) {
 	req.Header.Set("X-Agent-Intent", "craft")
-	req.Header.Set("X-Agent-Type", "main")
-	req.Header.Set("X-Agent-Runtime", "local-agent")
 }
 
 // injectACPHeaders 注入官方客户端 chat 请求固定携带的 ACP/隐私声明头：
@@ -633,11 +636,12 @@ func (c *Client) injectAgentIntentHeaders(req *http.Request) {
 // 同请求内全部重试共享），形态为 32 hex——官方是带横线 UUIDv7，acpConnectionID
 // 负责重排成官方形态。
 func (c *Client) injectACPHeaders(req *http.Request, a *auth.Auth, meta ChatMeta) {
-	if a != nil && a.IsGlobal() {
-		req.Header.Set("X-Private-Data", "true")
-	} else {
-		req.Header.Set("X-Private-Data", "false")
-	}
+	// X-Private-Data：2026-12-15 双端最新客户端源码确证两 realm **同为 `true`**
+	// （CN 5.13.1 与 global 5.12.5 的 `DU` 表逐字相同：
+	// [[`X-IDE-Type`,`WorkBuddy`],[`X-IDE-Name`,`WorkBuddy`],[`X-IDE-Version`,`0.0.0`],
+	// [`X-Private-Data`,`true`],[`X-Product`,`SaaS`]]）。5.9.x 时代曾按域分流
+	// （CN=false），该结论已过期——CN 发 false 现在反而是官方不会产生的形态。
+	req.Header.Set("X-Private-Data", "true")
 	// x-codebuddy-request: 1 —— 官方 chat 请求固定携带的 CodeBuddy 通道标记。
 	// 2026-10-17 双域抓包（global 005742_0068 / CN 005747_0101）与成功对照实验
 	// （run_full_official.py：9/13 个号 200）均携带；网关此前从未发送过。缺它时
@@ -680,28 +684,16 @@ func acpConnectionID(raw string) string {
 	return hex32[0:8] + "-" + hex32[8:12] + "-" + hex32[12:16] + "-" + hex32[16:20] + "-" + hex32[20:32]
 }
 
-// injectSDKFingerprintHeaders 注入官方模型请求里的 OpenAI Node SDK 输出头
-// （x-stainless-*）。官方桌面端走 @openai/* SDK 发 chat/completions，SDK 会自动带上
-// 这组头；抓包原文（2026-09-17）为：
+// injectSDKFingerprintHeaders 保留为空实现。
 //
-//	x-stainless-arch: x64
-//	x-stainless-lang: js
-//	x-stainless-os: Windows
-//	x-stainless-package-version: 6.25.0
-//	x-stainless-retry-count: 0
-//	x-stainless-runtime: node
-//	x-stainless-runtime-version: v22.21.1
+// 2026-12-15 双端最新客户端源码确证：CN 5.13.1 与 global 5.12.5 的 chat 出站
+// 已**不再经 @openai Node SDK**（`applyGatewayHeaders` 直接构造 fetch 头组），
+// 全仓 grep `x-stainless` 命中 0。网关继续发这 7 个头，等于自报「我是用旧版
+// SDK 的非官方客户端」——这是比缺头更强的不一致信号。
 //
-// 网关是 Go 实现，这组头是纯指纹对齐（与 UA/X-IDE-* 同性质），用于让上游看到的
-// 请求形态与官方客户端一致。retry-count 每次出站都为 0（官方单次请求不重试）。
+// 保留函数名而不是删调用点：出站头组的增删集中在一处，后续版本再变化时改动点唯一。
 func (c *Client) injectSDKFingerprintHeaders(req *http.Request) {
-	req.Header.Set("x-stainless-arch", "x64")
-	req.Header.Set("x-stainless-lang", "js")
-	req.Header.Set("x-stainless-os", "Windows")
-	req.Header.Set("x-stainless-package-version", "6.25.0")
-	req.Header.Set("x-stainless-retry-count", "0")
-	req.Header.Set("x-stainless-runtime", "node")
-	req.Header.Set("x-stainless-runtime-version", "v22.21.1")
+	// 有意为空：当前客户端版本不发送 x-stainless-* 头。
 }
 
 // injectClientIP 在 PassthroughIP 开启时把 clientIP 参数透传给上游。
@@ -754,7 +746,7 @@ func (c *Client) BillingHeaders(req *http.Request, a *auth.Auth) {
 	req.Header.Set("Accept-Language", acceptLanguageFor(a))
 	if c != nil && c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
-	} else if ua := c.billingUA(); ua != "" {
+	} else if ua := c.billingUA(a); ua != "" {
 		req.Header.Set("User-Agent", ua)
 	}
 	if a.UID != "" {

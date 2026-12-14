@@ -1,10 +1,19 @@
 // outbound_fidelity_test.go 出站头与官方客户端的逐字段比对。
 //
-// 目的：把「严格伪装」变成可回归的断言。基线来自真实抓包（不入库原文，
-// 只保留字段名与取值规则）：
+// 目的：把「严格伪装」变成可回归的断言。基线来自**最新客户端源码**
+// （2026-12-15，CN WorkBuddy 5.13.1 / global WorkBuddy AI 5.12.5 的
+// `main/server.js` 中 `applyGatewayHeaders` + `applyTraceHeaders`）：
 //
-//	CN     _wb_capture2 005747_0101 / 005755_0150，_wb_capture_new 033（V5.9.3）
-//	global _wb_capture2 005742_0068，_wb_capture_new 039（V5.9.3）
+//	Accept / Content-Type / x-requested-with
+//	X-Conversation-ID / X-Conversation-Request-ID / X-Conversation-Message-ID
+//	X-Request-ID / acp-connection-id
+//	X-Agent-Intent / X-Agent-Purpose / x-codebuddy-request
+//	X-IDE-Type / X-IDE-Name / X-IDE-Version / X-Private-Data / X-Product
+//	traceparent / b3 / X-B3-TraceId / X-B3-ParentSpanId / X-B3-SpanId / X-B3-Sampled / X-Trace-ID
+//	Authorization / X-User-Id / X-Domain（认证拦截器追加）
+//
+// 该源码里**没有** x-stainless-* / X-Agent-Type / X-Agent-Runtime /
+// X-Root-Request-ID / baggage —— 旧基线来自 5.9.x 抓包，已过期。
 //
 // 断言两条：
 //  1. 官方发出的每个业务头，网关都必须发（缺失即指纹差异）；
@@ -31,14 +40,11 @@ var officialChatHeaders = []string{
 	"acp-connection-id",
 	"authorization",
 	"b3",
-	"baggage",
 	"content-type",
 	"traceparent",
 	"user-agent",
 	"x-agent-intent",
 	"x-agent-purpose",
-	"x-agent-runtime",
-	"x-agent-type",
 	"x-b3-parentspanid",
 	"x-b3-sampled",
 	"x-b3-spanid",
@@ -56,14 +62,6 @@ var officialChatHeaders = []string{
 	"x-product",
 	"x-request-id",
 	"x-requested-with",
-	"x-root-request-id",
-	"x-stainless-arch",
-	"x-stainless-lang",
-	"x-stainless-os",
-	"x-stainless-package-version",
-	"x-stainless-retry-count",
-	"x-stainless-runtime",
-	"x-stainless-runtime-version",
 	"x-trace-id",
 	"x-user-id",
 }
@@ -122,9 +120,9 @@ func TestOutboundHeadersMatchOfficialBaseline(t *testing.T) {
 // TestOutboundDomainMatchesChatHost X-Domain 必须等于 chat 上游域，不是登录域。
 func TestOutboundDomainMatchesChatHost(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		auth   *auth.Auth
-		want   string
+		name string
+		auth *auth.Auth
+		want string
 	}{
 		{"cn-login-domain", &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.codebuddy.cn"}, "www.workbuddy.cn"},
 		{"cn-empty-domain", &auth.Auth{UID: "u", AccessToken: "at"}, "www.workbuddy.cn"},
@@ -142,82 +140,98 @@ func TestOutboundDomainMatchesChatHost(t *testing.T) {
 	}
 }
 
-// TestOutboundPrivateDataByRealm X-Private-Data 按 realm 取值（V5.9.3 实证）。
-func TestOutboundPrivateDataByRealm(t *testing.T) {
+// TestOutboundPrivateDataIsAlwaysTrue X-Private-Data 两 realm 恒为 true。
+//
+// 2026-12-15 最新客户端源码确证：CN 5.13.1 与 global 5.12.5 的 `applyGatewayHeaders`
+// 共用同一份 `DU` 表，其中固定为 [`X-Private-Data`,`true`]。5.9.x 的
+// 「CN=false / global=true」结论已过期。
+func TestOutboundPrivateDataIsAlwaysTrue(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		auth *auth.Auth
-		want string
 	}{
-		{"cn", &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.codebuddy.cn"}, "false"},
-		{"global", &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.workbuddy.ai"}, "true"},
+		{"cn", &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.codebuddy.cn"}},
+		{"global", &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.workbuddy.ai"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := mustRequest(t)
 			c := &Client{}
 			c.ChatHeaders(req, tc.auth, "", ChatMeta{})
-			if got := req.Header.Get("X-Private-Data"); got != tc.want {
-				t.Errorf("X-Private-Data = %q want %q", got, tc.want)
+			if got := req.Header.Get("X-Private-Data"); got != "true" {
+				t.Errorf("X-Private-Data = %q want true（当前客户端两 realm 同值）", got)
 			}
 		})
 	}
 }
 
-// TestOutboundBaggageMatchesOfficialShape baggage 形态必须与官方一致：
-// buddyId=,buddyName=,codebuddy.session_id=<convID>,codebuddy.conversation_request_id=<convReqID>
-func TestOutboundBaggageMatchesOfficialShape(t *testing.T) {
+// TestOutboundOmitsStaleHeaders 当前客户端版本不发送的头必须缺席。
+//
+// 基线：2026-12-15 的 CN 5.13.1 / global 5.12.5 `applyGatewayHeaders` +
+// `applyTraceHeaders`。下列头来自 5.9.x 抓包，在当前版本的客户端源码里
+// 全仓 grep 命中 0——保留它们等于自报「非当前版本客户端」。
+func TestOutboundOmitsStaleHeaders(t *testing.T) {
 	req := mustRequest(t)
 	c := &Client{}
 	c.ChatHeaders(req, &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.codebuddy.cn"}, "",
 		ChatMeta{GatewayRequestID: "3f2b1c4d5e6f708192a3b4c5d6e7f809"})
 
-	bag := req.Header.Get("baggage")
-	if !strings.HasPrefix(bag, "buddyId=,buddyName=,codebuddy.session_id=") {
-		t.Fatalf("baggage 前缀不符官方形态：%q", bag)
-	}
-	if !strings.Contains(bag, ",codebuddy.conversation_request_id=") {
-		t.Fatalf("baggage 缺 conversation_request_id 段：%q", bag)
-	}
-	// session_id 段必须与 X-Conversation-ID 同值（官方 033 实证）
-	convID := req.Header.Get("X-Conversation-ID")
-	if !strings.Contains(bag, "codebuddy.session_id="+convID) {
-		t.Errorf("baggage session_id 与 X-Conversation-ID 不一致：bag=%q conv=%q", bag, convID)
-	}
-	convReqID := req.Header.Get("X-Conversation-Request-ID")
-	if !strings.Contains(bag, "codebuddy.conversation_request_id="+convReqID) {
-		t.Errorf("baggage conversation_request_id 与 X-Conversation-Request-ID 不一致：bag=%q req=%q", bag, convReqID)
+	for _, hdr := range []string{
+		"baggage",
+		"X-Root-Request-ID",
+		"X-Agent-Type",
+		"X-Agent-Runtime",
+		"x-stainless-arch",
+		"x-stainless-lang",
+		"x-stainless-os",
+		"x-stainless-package-version",
+		"x-stainless-retry-count",
+		"x-stainless-runtime",
+		"x-stainless-runtime-version",
+	} {
+		if got := req.Header.Get(hdr); got != "" {
+			t.Errorf("%s = %q want empty（当前客户端版本不发送该头）", hdr, got)
+		}
 	}
 }
 
 // TestOutboundIDsAreUUIDv7 出站 ID 必须是 UUIDv7（前 48 位 = 毫秒时间戳）。
-// 官方全部 ID 都是 v7；纯随机 hex 解码后是 2001~8000 年间的乱值，属硬指纹。
+//
+// 2026-12-15 起消息级两头（X-Conversation-Message-ID / X-Request-ID）与
+// X-Conversation-ID、acp-connection-id 同为**带横线** UUID；其余 ID 头仍是 32 hex。
 func TestOutboundIDsAreUUIDv7(t *testing.T) {
 	req := mustRequest(t)
 	c := &Client{}
 	c.ChatHeaders(req, &auth.Auth{UID: "u", AccessToken: "at"}, "", ChatMeta{})
 
-	for _, hdr := range []string{
-		"X-Conversation-Request-ID", "X-Conversation-Message-ID",
-		"X-Request-ID", "X-Root-Request-ID", "X-Trace-ID", "X-B3-TraceId",
-	} {
-		v := req.Header.Get(hdr)
+	check := func(hdr, v string, dashed bool) {
+		if dashed {
+			if !uuidRe.MatchString(v) {
+				t.Errorf("%s = %q want UUID form", hdr, v)
+				return
+			}
+			v = strings.ReplaceAll(v, "-", "")
+		}
 		if len(v) != 32 {
 			t.Errorf("%s = %q want 32 hex", hdr, v)
-			continue
+			return
 		}
-		// 版本位：第 13 个 hex（下标 12）必须是 '7'
 		if v[12] != '7' {
 			t.Errorf("%s = %q 版本位=%c want '7'（UUIDv7）", hdr, v, v[12])
 		}
-		// 变体位：下标 16 必须是 8/9/a/b
 		if !strings.ContainsRune("89ab", rune(v[16])) {
 			t.Errorf("%s = %q 变体位=%c want 8/9/a/b", hdr, v, v[16])
 		}
 	}
-	// acp-connection-id 是带横线形态，去掉横线后同样要是 v7
-	acp := strings.ReplaceAll(req.Header.Get("acp-connection-id"), "-", "")
-	if len(acp) == 32 && acp[12] != '7' {
-		t.Errorf("acp-connection-id = %q 版本位=%c want '7'", acp, acp[12])
+
+	for _, hdr := range []string{
+		"X-Conversation-Request-ID", "X-Trace-ID", "X-B3-TraceId",
+	} {
+		check(hdr, req.Header.Get(hdr), false)
+	}
+	for _, hdr := range []string{
+		"X-Conversation-ID", "X-Conversation-Message-ID", "X-Request-ID", "acp-connection-id",
+	} {
+		check(hdr, req.Header.Get(hdr), true)
 	}
 }
 

@@ -1,5 +1,15 @@
 ﻿# Changelog
 
+## v1.1.13
+
+- 按 2026-12-15 双端最新客户端（CN WorkBuddy 5.13.1 / global WorkBuddy AI 5.12.5）源码重定出站头基线。
+  聊天请求不再发送当前客户端已无的头：x-stainless-* 七件套、X-Agent-Type、X-Agent-Runtime、
+  X-Root-Request-ID、baggage；消息级头 X-Conversation-Message-ID / X-Request-ID 改为客户端同款带横线 UUID。
+- 修正 UA：第二段两域恒为 WorkBuddy（不再是 global 的 workbuddy-ai）；版本按域取 5.13.1 / 5.12.5，
+  CLI 段按域取 2.185.0 / 2.181.0（原为 5.12.3 / 2.181.0，两端都过期）。
+- X-Private-Data 两域统一为 true（客户端 DU 表逐字相同），取消 CN=false 的旧分流。
+- 零值 meta 时避免 X-Conversation-ID 与 X-Conversation-Message-ID 同值（官方语义不同，同值不会出现）。
+
 ## v1.1.12
 
 - Trae CN 设备指纹改为客户端形态：聊天与签到统一使用 15 位纯数字 device_id、64 位 hex machine_id，

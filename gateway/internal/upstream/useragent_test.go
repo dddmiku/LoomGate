@@ -154,10 +154,10 @@ func TestFetchModelsUsesConfiguredUA(t *testing.T) {
 // --- A 段：UA 对齐官方 WorkBuddy 三段式 ---
 
 const (
-	defaultUAString      = "WorkBuddy/" + defaultClientVersion + " WorkBuddy/" + defaultClientVersion + " CLI/" + defaultCliVersion
+	defaultUAString      = "WorkBuddy/" + defaultClientVersionCN + " WorkBuddy/" + defaultClientVersionCN + " CLI/" + defaultCliVersionCN
 	explicitString       = "MyCustomAgent/3.1"
-	clientVerUAString    = "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/" + defaultCliVersion
-	billingUAWorkBuddy   = "WorkBuddy/" + defaultClientVersion
+	clientVerUAString    = "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/" + defaultCliVersionCN
+	billingUAWorkBuddy   = "WorkBuddy/" + defaultClientVersionCN
 	billingUACustomVer   = "WorkBuddy/6.0.0"
 	billingUAAgentString = "BillingAgent/1"
 )
@@ -318,7 +318,7 @@ func TestBillingUA_WhenClientNameSaaS(t *testing.T) {
 	if ua != "" {
 		t.Errorf("billing UA = %q want empty (client_name=SaaS)", ua)
 	}
-	if got := c.billingUA(); got != "" {
+	if got := c.billingUA(a); got != "" {
 		t.Errorf("billingUA() = %q want empty", got)
 	}
 }

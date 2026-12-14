@@ -70,10 +70,10 @@ func TestChatRotationReusesConversationRequestID(t *testing.T) {
 			t.Errorf("outbound %d X-Conversation-ID=%q want conv-1", i+1, got)
 		}
 	}
-	// Root = conversationRequestID。
+	// X-Root-Request-ID 不再发送（2026-12-15 最新客户端源码里不存在该头）。
 	for i, hdr := range reqs {
-		if got := hdr.Get("X-Root-Request-ID"); got != first {
-			t.Errorf("outbound %d X-Root-Request-ID=%q want %q", i+1, got, first)
+		if got := hdr.Get("X-Root-Request-ID"); got != "" {
+			t.Errorf("outbound %d X-Root-Request-ID=%q want empty（当前客户端不发）", i+1, got)
 		}
 	}
 	// 消息级 ID（每条消息独立）：各出站不同（每条 ChatStream 独立），格式合法且
