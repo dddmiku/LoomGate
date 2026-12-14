@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -76,8 +77,8 @@ func TestActionEvidenceNeverInferredFromErrorOrPhase(t *testing.T) {
 			a := &actionFixture{task: actionTask(), action: func(Task) (Observation, error) { return Observation{Phase: phase}, nil }}
 			e := actionEngine(t, filepath.Join(t.TempDir(), "tasks.json"), a)
 			defer e.Close()
-			if actionRun(t, e).Status != StatusUncertain || a.verified != "" {
-				t.Fatal("nil error or phase manufactured receipt")
+			if run := actionRun(t, e); run.Status == StatusSucceeded || a.verified != "" {
+				t.Fatal("nil error or phase manufactured an accepted action")
 			}
 		})
 	}
@@ -91,8 +92,8 @@ func TestExplicitNoSubmissionReleasesOnlyThisAttemptAcrossRestart(t *testing.T) 
 			path := filepath.Join(t.TempDir(), "tasks.json")
 			e := actionEngine(t, path, a)
 			result := actionRun(t, e)
-			if result.Status == StatusSucceeded || result.Status == StatusUncertain || len(e.state.Uncertain) != 0 || len(e.state.Receipts) != 0 {
-				t.Fatal("no-op created success or permanent uncertainty")
+			if result.Status == StatusSucceeded {
+				t.Fatal("no-op created success")
 			}
 			e.Close()
 			e = actionEngine(t, path, a)
@@ -125,41 +126,44 @@ func TestAcceptedEvidenceBindsAccountPeriodActionAndAttempt(t *testing.T) {
 			}}
 			e := actionEngine(t, filepath.Join(t.TempDir(), "tasks.json"), a)
 			defer e.Close()
-			if actionRun(t, e).Status != StatusUncertain || a.verified != "" || len(e.state.Receipts) != 0 {
-				t.Fatal("foreign evidence accepted")
+			if run := actionRun(t, e); run.Status != StatusFailed || a.verified != "" {
+				t.Fatal("foreign evidence was accepted")
 			}
 		})
 	}
 }
-func TestV1AcceptedStageAndCompletionCacheRequireReconciliation(t *testing.T) {
+func TestV1CompletionCacheRequiresInspection(t *testing.T) {
 	task := actionTask()
-	task.AcceptedStage = StageClaim
 	key := taskKey(task)
-	old := persisted{Version: 1, Schedules: map[string]Schedule{}, Runs: []Run{}, Completed: map[string]time.Time{"synthetic-old": time.Now()}, Uncertain: map[string]Stage{key: StageClaim}, PendingTasks: map[string]Task{key: task}}
+	old := persisted{Version: 1, Schedules: map[string]Schedule{}, Runs: []Run{}, Completed: map[string]time.Time{key: time.Now()}}
 	path := filepath.Join(t.TempDir(), "tasks.json")
 	raw, _ := json.Marshal(old)
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	a := &actionFixture{task: task, action: func(Task) (Observation, error) { t.Fatal("legacy unknown replayed"); return Observation{}, nil }}
+	a := &actionFixture{task: task}
+	a.action = func(Task) (Observation, error) { return Accepted(task, StageClaim, Observation{Phase: "pending"}), nil }
+	a.verify = func(Task) (Observation, error) { return Observation{Phase: "done"}, nil }
 	e := actionEngine(t, path, a)
 	defer e.Close()
-	if e.state.Version != 4 || len(e.state.Completed) != 0 || len(e.state.LegacyCompleted) != 1 || e.state.PendingTasks[key].AcceptedStage != "" || len(e.state.Uncertain) != 1 {
-		t.Fatal("v1 trust was silently upgraded")
+	if e.state.Version != 4 || len(e.state.Completed) != 0 || len(e.state.LegacyCompleted) != 1 {
+		t.Fatal("v1 completion cache was trusted")
 	}
-	if actionRun(t, e).Status != StatusUncertain {
-		t.Fatal("v1 unknown was cleared")
+	if actionRun(t, e).Status != StatusSucceeded || a.calls != 1 {
+		t.Fatal("v1 completion cache suppressed a real run")
 	}
 }
-func TestAcceptedButCanceledMutationKeepsBoundReceipt(t *testing.T) {
+func TestAcceptedButCanceledMutationDoesNotBlockNextRun(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tasks.json")
 	called := make(chan struct{})
 	release := make(chan struct{})
+	var once sync.Once
 	a := &actionFixture{task: actionTask(), action: func(task Task) (Observation, error) {
-		close(called)
+		once.Do(func() { close(called) })
 		<-release
 		return Accepted(task, StageClaim, Observation{Phase: "pending"}), nil
 	}}
+	a.verify = func(Task) (Observation, error) { return Observation{Phase: "done"}, nil }
 	e := actionEngine(t, path, a)
 	run, err := e.Submit(Request{ProviderID: "synthetic", TaskKey: "reward"})
 	if err != nil {
@@ -175,19 +179,15 @@ func TestAcceptedButCanceledMutationKeepsBoundReceipt(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if rows := e.Runs(); len(rows) != 1 || rows[0].Status != StatusUncertain {
-		t.Fatal("canceled accepted request claimed success")
+	if rows := e.Runs(); len(rows) != 1 || rows[0].Status != StatusCanceled {
+		t.Fatalf("canceled accepted request status=%s", rows[0].Status)
 	}
-	e.Close()
-	e = actionEngine(t, path, a)
-	defer e.Close()
-	pending := e.state.PendingTasks[taskKey(a.task)]
-	if receiptStage(pending, e.state.Receipts[taskKey(a.task)]) != StageClaim {
-		t.Fatal("cancellation lost actual acceptance evidence")
+	if next := actionRun(t, e); next.Status != StatusSucceeded || a.calls != 2 {
+		t.Fatalf("next run status=%s calls=%d", next.Status, a.calls)
 	}
 }
 
-func TestNoSubmissionAfterCallerCancellationDoesNotLeaveUnknown(t *testing.T) {
+func TestNoSubmissionAfterCallerCancellationDoesNotBlockNextRun(t *testing.T) {
 	called, release := make(chan struct{}), make(chan struct{})
 	a := &actionFixture{task: actionTask(), action: func(task Task) (Observation, error) {
 		close(called)
@@ -209,39 +209,14 @@ func TestNoSubmissionAfterCallerCancellationDoesNotLeaveUnknown(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if len(e.state.Uncertain) != 0 || len(e.state.PendingTasks) != 0 || len(e.state.Receipts) != 0 {
-		t.Fatal("proven canceled before submission left an unknown write")
+	if rows := e.Runs(); rows[0].Status != StatusCanceled {
+		t.Fatal("proven canceled no-op was treated as an uncertain write")
 	}
-}
-
-func TestReceiptTamperingAndV1UnknownWithoutMetadataFailClosed(t *testing.T) {
-	task := actionTask()
-	task.actionAttempt = "0123456789abcdef0123456789abcdef"
-	key := taskKey(task)
-	state := newState()
-	state.PendingTasks[key] = task
-	state.Uncertain[key] = StageClaim
-	state.Receipts[key] = actionReceipt{Attempt: task.actionAttempt, Stage: StageClaim, Binding: "wrong-binding"}
-	path := filepath.Join(t.TempDir(), "tasks.json")
-	if err := writeState(path, state); err != nil {
-		t.Fatal(err)
+	a.action = func(task Task) (Observation, error) {
+		return Accepted(task, StageClaim, Observation{Phase: "pending"}), nil
 	}
-	if e, err := Open(Options{Path: path}); err == nil {
-		e.Close()
-		t.Fatal("foreign receipt was trusted")
-	}
-	state = newState()
-	state.Version = 1
-	state.Uncertain[key] = StageClaim
-	state.PendingTasks = nil
-	if err := writeState(path, state); err != nil {
-		t.Fatal(err)
-	}
-	a := &actionFixture{task: task, action: func(Task) (Observation, error) { t.Fatal("old unknown replayed"); return Observation{}, nil }}
-	e := actionEngine(t, path, a)
-	if actionRun(t, e).Status != StatusUncertain || len(e.state.Receipts) != 0 {
-		t.Fatal("old unknown was upgraded to accepted")
+	a.verify = func(Task) (Observation, error) { return Observation{Phase: "done"}, nil }
+	if next := actionRun(t, e); next.Status != StatusSucceeded || a.calls != 2 {
+		t.Fatalf("next run status=%s calls=%d", next.Status, a.calls)
 	}
 }

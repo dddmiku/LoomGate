@@ -2,7 +2,6 @@ package taskproviders
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -160,57 +159,6 @@ func TestCheckinSequenceRefreshesOnlyExpiringCredentialsAndKeepsGlobalReadOnly(t
 				}
 			})
 		}
-	}
-}
-
-func TestCheckinSequenceUnknownRefreshOnlyReadsBalanceAfterRestart(t *testing.T) {
-	original, fixture, pool := setupModules(t)
-	account := pool.AuthByUID("cn-fixture")
-	account.FilePath = filepath.Join(t.TempDir(), "synthetic-account.json")
-	account.RefreshToken = "synthetic-refresh-fixture"
-	account.ExpiresAt = time.Now().Add(5 * time.Minute).Unix()
-	if err := account.SaveAtomic(); err != nil {
-		t.Fatal(err)
-	}
-	vault, err := accountvault.Open(filepath.Join(t.TempDir(), "vault"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer vault.Close()
-	var refreshes atomic.Int32
-	adapter, err := NewAccounts(pool, original.Upstream, "workbuddy", time.Hour, AccountsOptions{RefreshVault: vault, Refresh: func(context.Context, *auth.Auth) (auth.TokenUpdate, error) {
-		refreshes.Add(1)
-		return auth.TokenUpdate{}, errors.New("synthetic_lost_refresh_response")
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "engine.json")
-	engine := keepaliveEngine(t, path, "workbuddy", adapter)
-	defer func() { _ = engine.Close() }()
-	req := taskengine.Request{ProviderID: "workbuddy", TaskKey: "checkin-balance-sequence", TaskSequence: []string{"credential-preflight", "checkin", "balance"}, AccountIDs: []string{account.UID}}
-	first, err := engine.Submit(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run := waitModuleRun(t, engine, first.ID); run.Status != taskengine.StatusUncertain {
-		t.Fatalf("lost refresh ended %s", run.Status)
-	}
-	_ = engine.Close()
-	engine = keepaliveEngine(t, path, "workbuddy", adapter)
-	r, err := engine.Submit(req)
-	if err != nil || r.ID != first.ID {
-		t.Fatalf("restart lost exact unknown run: %v", err)
-	}
-	if run := waitModuleRun(t, engine, r.ID); run.Status != taskengine.StatusUncertain || refreshes.Load() != 1 {
-		t.Fatalf("unknown refresh replayed or confirmed: %s calls=%d", run.Status, refreshes.Load())
-	}
-	fixture.mu.Lock()
-	checkins := fixture.counts["/v2/billing/meter/daily-checkin"]
-	balances := fixture.counts["/v2/billing/meter/get-user-resource"]
-	fixture.mu.Unlock()
-	if checkins != 0 || balances != 2 {
-		t.Fatalf("unknown must only run the read-only balance tail: writes=%d reads=%d", checkins, balances)
 	}
 }
 

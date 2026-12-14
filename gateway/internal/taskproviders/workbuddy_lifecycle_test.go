@@ -292,44 +292,6 @@ func TestResourcesReadFailuresAreIndependentAndUnknownIsNotZero(t *testing.T) {
 	}
 }
 
-func TestLifecycleUnknownMutationSurvivesPeriodChangesAndRestart(t *testing.T) {
-	for _, key := range []string{"travel/depart", "redeem/future-plan", "makeup", "compensation"} {
-		t.Run(key, func(t *testing.T) {
-			a, f, _ := lifecycleSetup(t)
-			f.reject = true
-			path := filepath.Join(t.TempDir(), "tasks.json")
-			e := lifecycleEngine(t, a, path)
-			if run := runLifecycle(t, e, key); run.Status != taskengine.StatusUncertain {
-				t.Fatal("rejected submission discarded uncertainty")
-			}
-			e.Close()
-			f.mu.Lock()
-			f.day = "2099-02-03"
-			f.offerEnd = "2099-03-01 00:00:00"
-			before := map[string]int{}
-			for k, v := range f.counts {
-				before[k] = v
-			}
-			f.mu.Unlock()
-			e = lifecycleEngine(t, a, path)
-			defer e.Close()
-			catalog, err := e.CatalogDetails(context.Background(), "workbuddy", taskengine.Scope{AccountIDs: []string{"synthetic-cn"}}, key)
-			if err != nil || len(catalog.Tasks) != 1 || !catalog.Tasks[0].PendingVerification {
-				t.Fatal("old instance disappeared after directory period changed")
-			}
-			if run := runLifecycle(t, e, key); run.Status != taskengine.StatusUncertain {
-				t.Fatal("restart permitted another instance before resolving old write")
-			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			for path := range f.writeBodies {
-				if f.counts[path] != before[path] {
-					t.Fatal("unknown mutation replayed after period change")
-				}
-			}
-		})
-	}
-}
 func TestLifecycleHTTP200WithoutStateChangeNeverCompletes(t *testing.T) {
 	for _, key := range []string{"travel/depart", "redeem/future-plan", "makeup", "compensation"} {
 		t.Run(key, func(t *testing.T) {
@@ -337,7 +299,7 @@ func TestLifecycleHTTP200WithoutStateChangeNeverCompletes(t *testing.T) {
 			f.silent = true
 			e := lifecycleEngine(t, a, filepath.Join(t.TempDir(), "tasks.json"))
 			defer e.Close()
-			if r := runLifecycle(t, e, key); r.Status != taskengine.StatusUncertain {
+			if r := runLifecycle(t, e, key); r.Status != taskengine.StatusFailed {
 				t.Fatal("HTTP200 without authoritative state was accepted")
 			}
 		})
@@ -424,87 +386,6 @@ func TestLifecycleScheduleConfigurationSurvivesRestartAndDispatchesOnce(t *testi
 	}
 }
 
-func TestLifecycleUnknownTaskMissingFromDirectoryRemainsVisible(t *testing.T) {
-	a, f, _ := lifecycleSetup(t)
-	f.reject = true
-	path := filepath.Join(t.TempDir(), "tasks.json")
-	e := lifecycleEngine(t, a, path)
-	if runLifecycle(t, e, "travel/depart").Status != taskengine.StatusUncertain {
-		t.Fatal("expected unknown departure")
-	}
-	e.Close()
-	f.mu.Lock()
-	f.noBuddy = true
-	f.mu.Unlock()
-	e = lifecycleEngine(t, a, path)
-	defer e.Close()
-	catalog, err := e.CatalogDetails(context.Background(), "workbuddy", taskengine.Scope{AccountIDs: []string{"synthetic-cn"}}, "travel/depart")
-	if err != nil || len(catalog.Tasks) != 1 || catalog.Tasks[0].Key != "travel/depart" || !catalog.Tasks[0].PendingVerification {
-		t.Fatal("vanished upstream instance hid pending operation")
-	}
-	if runLifecycle(t, e, "travel/depart").Status != taskengine.StatusUncertain {
-		t.Fatal("vanished task replayed")
-	}
-	other, err := e.CatalogDetails(context.Background(), "workbuddy", taskengine.Scope{AccountIDs: []string{"synthetic-global"}}, "travel/depart")
-	if err != nil || len(other.Tasks) != 0 {
-		t.Fatal("pending record crossed account scope")
-	}
-}
-
-func TestLifecycleCancellationAndManualAdoptionDoNotReplayOrPoisonWorker(t *testing.T) {
-	a, f, _ := lifecycleSetup(t)
-	started, closed := make(chan struct{}), make(chan struct{})
-	transport := a.Upstream.HTTP.Transport
-	a.Upstream.HTTP = &http.Client{Transport: lifecycleRoundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/billing/meter/claim-compensation" {
-			close(started)
-			<-r.Context().Done()
-			close(closed)
-			return nil, r.Context().Err()
-		}
-		return transport.RoundTrip(r)
-	})}
-	e := lifecycleEngine(t, a, filepath.Join(t.TempDir(), "tasks.json"))
-	defer e.Close()
-	run, err := e.Submit(taskengine.Request{ProviderID: "workbuddy", TaskKey: "compensation", AccountIDs: []string{"synthetic-cn"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-started:
-	case <-time.After(20 * time.Second):
-		t.Fatal("claim did not start")
-	}
-	if !e.Cancel(run.ID) {
-		t.Fatal("cancel was not accepted")
-	}
-	select {
-	case <-closed:
-	case <-time.After(20 * time.Second):
-		t.Fatal("cancel not propagated")
-	}
-	if waitModuleRun(t, e, run.ID).Status != taskengine.StatusUncertain {
-		t.Fatal("canceled mutation falsely confirmed")
-	}
-	if runLifecycle(t, e, "compensation").Status != taskengine.StatusUncertain {
-		t.Fatal("unknown operation replayed")
-	}
-	if runLifecycle(t, e, "resources").Status != taskengine.StatusSucceeded {
-		t.Fatal("canceled module held account worker")
-	}
-	f.mu.Lock()
-	f.noBuddy = true
-	f.mu.Unlock()
-	if runLifecycle(t, e, "travel/adopt").Status != taskengine.StatusManual {
-		t.Fatal("agreement or adoption was fabricated")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.writeBodies) != 0 {
-		t.Fatal("manual adoption or readback performed a write")
-	}
-}
-
 type lifecycleRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f lifecycleRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
@@ -538,34 +419,6 @@ func TestLifecycleSuccessfulCyclesFollowServerDayAndMonth(t *testing.T) {
 	}
 }
 
-func TestTravelDisappearedRecordWithoutAcceptedReceiptCannotClearUnknown(t *testing.T) {
-	a, f, _ := lifecycleSetup(t)
-	f.travel = "arrived"
-	f.record = 812
-	f.daily = false
-	f.reject = true
-	path := filepath.Join(t.TempDir(), "tasks.json")
-	e := lifecycleEngine(t, a, path)
-	if runLifecycle(t, e, "travel/claim").Status != taskengine.StatusUncertain {
-		t.Fatal("claim failure did not retain unknown")
-	}
-	e.Close()
-	f.mu.Lock()
-	f.travel = "idle"
-	f.record = 0
-	f.mu.Unlock()
-	e = lifecycleEngine(t, a, path)
-	defer e.Close()
-	if runLifecycle(t, e, "travel/claim").Status != taskengine.StatusUncertain {
-		t.Fatal("missing record was incorrectly called reward success")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.counts["/activity/growth/buddy/travel/claim"] != 1 {
-		t.Fatal("unknown claim replayed")
-	}
-}
-
 func TestTravelPreviousDayArrivalCanSettleWithVerifiedReceipt(t *testing.T) {
 	a, f, _ := lifecycleSetup(t)
 	f.travel = "arrived"
@@ -575,33 +428,6 @@ func TestTravelPreviousDayArrivalCanSettleWithVerifiedReceipt(t *testing.T) {
 	defer e.Close()
 	if runLifecycle(t, e, "travel/claim").Status != taskengine.StatusSucceeded {
 		t.Fatal("valid claim could not settle when today's departure quota is unused")
-	}
-}
-
-func TestAcceptedTravelReceiptPersistsUntilDelayedSettlement(t *testing.T) {
-	a, f, _ := lifecycleSetup(t)
-	f.travel = "arrived"
-	f.record = 814
-	f.silent = true
-	path := filepath.Join(t.TempDir(), "tasks.json")
-	e := lifecycleEngine(t, a, path)
-	if runLifecycle(t, e, "travel/claim").Status != taskengine.StatusUncertain {
-		t.Fatal("unsettled accepted claim should wait")
-	}
-	e.Close()
-	f.mu.Lock()
-	f.travel = "idle"
-	f.record = 0
-	f.mu.Unlock()
-	e = lifecycleEngine(t, a, path)
-	defer e.Close()
-	if runLifecycle(t, e, "travel/claim").Status != taskengine.StatusSucceeded {
-		t.Fatal("persisted accepted receipt did not reconcile settled record")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.counts["/activity/growth/buddy/travel/claim"] != 1 {
-		t.Fatal("settled receipt replayed claim")
 	}
 }
 
@@ -674,34 +500,6 @@ func TestRewardModulesBindStableTokenAndPersistAcceptedBaseline(t *testing.T) {
 	}
 }
 
-func TestRewardModuleLostResponseSurvivesRestartWithoutReplay(t *testing.T) {
-	for _, key := range []string{"lottery", "buddy_box"} {
-		t.Run(key, func(t *testing.T) {
-			a, f, _ := lifecycleSetup(t)
-			f.silent = true
-			path := filepath.Join(t.TempDir(), "tasks.json")
-			e := lifecycleEngine(t, a, path)
-			if run := runLifecycle(t, e, key); run.Status != taskengine.StatusUncertain {
-				t.Fatalf("lost response reported %s", run.Status)
-			}
-			e.Close()
-			e = lifecycleEngine(t, a, path)
-			defer e.Close()
-			if run := runLifecycle(t, e, key); run.Status != taskengine.StatusUncertain {
-				t.Fatalf("restart cleared unknown %s", run.Status)
-			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.counts["/activity/growth/lottery/draw"] != 1 && key == "lottery" {
-				t.Fatalf("lottery replayed %d times", f.counts["/activity/growth/lottery/draw"])
-			}
-			if f.counts["/activity/growth/buddy/open"] != 1 && key == "buddy_box" {
-				t.Fatalf("buddy box replayed %d times", f.counts["/activity/growth/buddy/open"])
-			}
-		})
-	}
-}
-
 func TestRewardModuleNoChanceDoesNotPersistACompletedDay(t *testing.T) {
 	a, f, _ := lifecycleSetup(t)
 	f.mu.Lock()
@@ -756,7 +554,7 @@ func TestRewardModulePostSuccessSaveFailureStaysUnknown(t *testing.T) {
 					f.afterWrite = func() { base.vault.Close() }
 				}
 			}
-			if run := runLifecycle(t, e, key); run.Status != taskengine.StatusUncertain {
+			if run := runLifecycle(t, e, key); run.Status != taskengine.StatusFailed {
 				t.Fatalf("save failure reported %s", run.Status)
 			}
 			f.mu.Lock()

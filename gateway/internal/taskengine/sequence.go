@@ -92,9 +92,8 @@ func clearSequenceStage(work *runWork) {
 	work.Tasks, work.Next, work.SequenceIndex, work.Confirmed = nil, 0, 0, nil
 }
 
-// Families are discovered just in time for one account at a time. Each account
-// owns a durable checkpoint: unknown blocks its dependent writes but not another
-// account, and re-triggering restores only unfinished checkpoints in this run.
+// Families are discovered just in time for one account at a time. A failed
+// account is marked done for this run so the remaining accounts still execute.
 func (e *Engine) performSequence(ctx context.Context, run Run, adapter Adapter, work runWork) (Status, string) {
 	if work.SequenceAccounts == nil {
 		accounts, err := sequenceAccounts(ctx, e, run, adapter)
@@ -105,81 +104,50 @@ func (e *Engine) performSequence(ctx context.Context, run Run, adapter Adapter, 
 			return StatusFailed, "storage_failed"
 		}
 	}
-	// Finish a crash-interrupted active account before loading older parked
-	// checkpoints, so restoring one cannot overwrite another account's progress.
-	order := make([]int, 0, len(work.SequenceAccounts))
-	if work.SequenceAccount < len(work.SequenceAccounts) {
-		order = append(order, work.SequenceAccount)
-	}
 	for index := range work.SequenceAccounts {
-		if index != work.SequenceAccount {
-			order = append(order, index)
-		}
-	}
-	for _, index := range order {
 		if ctx.Err() != nil {
-			if len(work.SequenceHolds) > 0 {
-				return StatusUncertain, "verification_required"
-			}
 			return StatusCanceled, "task_canceled"
 		}
 		account := work.SequenceAccounts[index]
 		if work.SequenceDone[account] {
 			continue
 		}
-		if work.SequenceAccount != index || work.SequenceHolds[account].Tasks != nil {
+		if work.SequenceAccount != index || work.Tasks != nil {
 			if err := e.saveSequenceWork(run.ID, &work, func(w *runWork) {
 				clearSequenceStage(w)
 				w.SequenceAccount = index
-				if hold, exists := w.SequenceHolds[account]; exists {
-					w.Tasks, w.Next, w.SequenceIndex, w.Confirmed = hold.Tasks, hold.Next, hold.Index, hold.Confirmed
-					delete(w.SequenceHolds, account)
-				}
 			}, nil); err != nil {
-				return StatusUncertain, "storage_failed"
+				return StatusFailed, "storage_failed"
 			}
 		}
 		result, code := e.performSequenceAccount(ctx, run, adapter, &work)
 		if code == "storage_failed" {
-			return StatusUncertain, code
+			return StatusFailed, code
 		}
 		if ctx.Err() != nil {
-			if result == StatusUncertain || len(work.SequenceHolds) > 0 {
-				return StatusUncertain, "verification_required"
-			}
 			return StatusCanceled, "task_canceled"
 		}
 		failedStage := work.SequenceIndex
 		if err := e.saveSequenceWork(run.ID, &work, func(w *runWork) {
-			if result == StatusUncertain {
-				if w.SequenceHolds == nil {
-					w.SequenceHolds = map[string]sequenceCheckpoint{}
-				}
-				w.SequenceHolds[account] = sequenceCheckpoint{Tasks: w.Tasks, Next: w.Next, Index: w.SequenceIndex, Confirmed: w.Confirmed}
-			} else {
-				w.Status = mergeStatus(w.Status, result)
-				if code != "" {
-					w.ErrorCode = code
-				}
-				if w.SequenceDone == nil {
-					w.SequenceDone = map[string]bool{}
-				}
-				w.SequenceDone[account] = true
+			w.Status = mergeStatus(w.Status, result)
+			if code != "" {
+				w.ErrorCode = code
 			}
+			if w.SequenceDone == nil {
+				w.SequenceDone = map[string]bool{}
+			}
+			w.SequenceDone[account] = true
 			clearSequenceStage(w)
 			w.SequenceAccount = len(w.SequenceAccounts)
 		}, nil); err != nil {
-			return StatusUncertain, "storage_failed"
+			return StatusFailed, "storage_failed"
 		}
-		if result == StatusUncertain || result == StatusFailed {
+		if result == StatusFailed {
 			// A failed sign-in must not hide the independent balance read. Only
-			// Inspect is allowed here; never call Execute/Claim or confirm a
-			// pending write based on this diagnostic tail.
+			// Inspect is allowed here; never call Execute/Claim based on this
+			// diagnostic tail.
 			e.inspectSequenceTail(ctx, run, adapter, &work, account, failedStage+1)
 		}
-	}
-	if len(work.SequenceHolds) > 0 {
-		return StatusUncertain, "verification_required"
 	}
 	if work.SequenceCount == 0 && work.Status == StatusSkipped {
 		return StatusSkipped, "no_matching_tasks"
@@ -200,7 +168,7 @@ func (e *Engine) performSequenceAccount(ctx context.Context, run Run, adapter Ad
 				if saveErr := e.saveSequenceWork(run.ID, work, func(w *runWork) {
 					w.Status, w.ErrorCode = mergeStatus(w.Status, StatusFailed), "discovery_failed"
 				}, nil); saveErr != nil {
-					return StatusUncertain, "storage_failed"
+					return StatusFailed, "storage_failed"
 				}
 				return StatusFailed, "discovery_failed"
 			}
@@ -221,7 +189,7 @@ func (e *Engine) performSequenceAccount(ctx context.Context, run Run, adapter Ad
 					w.Status, w.ErrorCode = mergeStatus(w.Status, StatusFailed), "partial_discovery_failed"
 				}
 			}, catalog.Issues); err != nil {
-				return StatusUncertain, "storage_failed"
+				return StatusFailed, "storage_failed"
 			}
 			if len(catalog.Issues) > 0 {
 				return StatusFailed, "partial_discovery_failed"
@@ -235,15 +203,6 @@ func (e *Engine) performSequenceAccount(ctx context.Context, run Run, adapter Ad
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					result = StatusCanceled
 				}
-				if errors.Is(err, ErrUncertain) {
-					result = StatusUncertain
-				}
-			}
-			e.mu.Lock()
-			_, pending := e.state.Uncertain[taskKey(task)]
-			e.mu.Unlock()
-			if pending || result == StatusUncertain {
-				return StatusUncertain, "verification_required"
 			}
 			accountStatus = mergeStatus(accountStatus, result)
 			if ctx.Err() != nil {
@@ -256,7 +215,7 @@ func (e *Engine) performSequenceAccount(ctx context.Context, run Run, adapter Ad
 					w.ErrorCode = "task_failed"
 				}
 			}, nil); saveErr != nil {
-				return StatusUncertain, "storage_failed"
+				return StatusFailed, "storage_failed"
 			}
 			if result == StatusCanceled {
 				return StatusCanceled, "task_canceled"
@@ -270,7 +229,7 @@ func (e *Engine) performSequenceAccount(ctx context.Context, run Run, adapter Ad
 				clearSequenceStage(w)
 				w.SequenceIndex = stage + 1
 			}, nil); err != nil {
-				return StatusUncertain, "storage_failed"
+				return StatusFailed, "storage_failed"
 			}
 		}
 	}

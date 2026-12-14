@@ -91,7 +91,6 @@ func TestCheckinPeriodGuardsEveryStageAndMissingLegacyPeriod(t *testing.T) {
 						case "missing":
 							task.PeriodKey = ""
 						}
-						task.PendingVerification = stage == "verify"
 						fn := a.Inspect
 						if stage == "execute" {
 							fn = a.Execute
@@ -136,47 +135,12 @@ func TestCheckinReadCrossingMidnightCannotWriteOrConfirm(t *testing.T) {
 				fn = a.Execute
 			} else if stage == "verify" {
 				fn = a.Verify
-				task.PendingVerification = true
 			}
 			o, err := fn(context.Background(), task)
 			if err != nil || o.Phase != "blocked" || f.reads.Load() != 1 || f.writes.Load() != 0 {
 				t.Fatalf("midnight read: phase=%s reads=%d writes=%d err=%v", o.Phase, f.reads.Load(), f.writes.Load(), err)
 			}
 		})
-	}
-}
-
-func TestCheckinUnknownOldDaySurvivesRestartAndTodaysDone(t *testing.T) {
-	a, f, id := periodAccounts(t, checkinRealms[0])
-	f.loseWrite.Store(true)
-	path := filepath.Join(t.TempDir(), "engine.json")
-	e := keepaliveEngine(t, path, "workbuddy", a)
-	req := taskengine.Request{ProviderID: "workbuddy", TaskKey: "checkin", AccountIDs: []string{id}}
-	run, err := e.Submit(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := waitModuleRun(t, e, run.ID); r.Status != taskengine.StatusUncertain {
-		t.Fatal("lost response did not preserve unknown")
-	}
-	if err = e.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.clock.Add(int64(24 * time.Hour))
-	f.checked.Store(true)
-	f.loseWrite.Store(false)
-	e = keepaliveEngine(t, path, "workbuddy", a)
-	defer e.Close()
-	run, err = e.Submit(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r := waitModuleRun(t, e, run.ID); r.Status != taskengine.StatusUncertain {
-		t.Fatalf("today confirmed yesterday: %s", r.Status)
-	}
-	catalog, err := e.CatalogDetails(context.Background(), "workbuddy", taskengine.Scope{AccountIDs: []string{id}}, "checkin")
-	if err != nil || len(catalog.Tasks) != 1 || catalog.Tasks[0].PeriodKey != "2099-01-02" || !catalog.Tasks[0].PendingVerification || f.writes.Load() != 1 {
-		t.Fatal("old unknown was lost or replayed after restart")
 	}
 }
 

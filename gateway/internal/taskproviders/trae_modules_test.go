@@ -189,32 +189,6 @@ func TestTraeBalanceUpdatesPoolDuringPersistentCheckinBackoff(t *testing.T) {
 		t.Fatal("task state persisted in plaintext")
 	}
 }
-func TestTraeUnknownAndDeviceResponsesNeverClaimCompletion(t *testing.T) {
-	for _, mode := range []string{"unknown", "missing", "device"} {
-		t.Run(mode, func(t *testing.T) {
-			a, f, _, _, _, now := traeTaskSetup(t)
-			f.mode = mode
-			e := traeEngine(t, a, filepath.Join(t.TempDir(), "tasks.json"))
-			defer e.Close()
-			want := taskengine.StatusUncertain
-			if mode == "device" {
-				want = taskengine.StatusManual
-			}
-			if traeRun(t, e, "checkin").Status != want {
-				t.Fatal("unconfirmed/rejected claim falsely completed")
-			}
-			*now = now.Add(61 * time.Second)
-			if traeRun(t, e, "checkin").Status != want {
-				t.Fatal("unconfirmed claim guard lost")
-			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.claims != 1 {
-				t.Fatal("unconfirmed/device rejection replayed")
-			}
-		})
-	}
-}
 func TestTraeMalformedBalanceCannotZeroPoolAndDisableIsPreserved(t *testing.T) {
 	a, f, p, _, _, _ := traeTaskSetup(t)
 	p.SetCreditsDetailed("synthetic-trae", 800, 400)

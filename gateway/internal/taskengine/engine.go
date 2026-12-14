@@ -264,40 +264,6 @@ func (e *Engine) CatalogDetails(ctx context.Context, provider string, scope Scop
 	if catalog.Issues == nil {
 		catalog.Issues = []DiscoveryIssue{}
 	}
-	e.mu.Lock()
-	// A changing period/record must not hide an unresolved mutation. Keep its
-	// exact non-secret definition available for read-back, including restart.
-	for pendingKey, pending := range e.state.PendingTasks {
-		if _, ok := e.state.Uncertain[pendingKey]; !ok {
-			continue
-		}
-		if pending.ProviderID != provider || len(scope.AccountIDs) > 0 && !contains(scope.AccountIDs, pending.AccountID) || !TaskKeyMatches(key, pending.Key) {
-			continue
-		}
-		found := false
-		for i, current := range out {
-			if current.AccountID == pending.AccountID && current.Key == pending.Key {
-				found = true
-				if taskKey(current) != pendingKey {
-					out[i] = pending
-				} else {
-					out[i].AcceptedStage = pending.AcceptedStage
-				}
-				break
-			}
-		}
-		if !found {
-			out = append(out, pending)
-		}
-	}
-	if len(out) > 1000 {
-		e.mu.Unlock()
-		return Catalog{}, errors.New("catalog_limit_exceeded")
-	}
-	for i := range out {
-		_, out[i].PendingVerification = e.state.Uncertain[taskKey(out[i])]
-	}
-	e.mu.Unlock()
 	return Catalog{Tasks: out, Issues: catalog.Issues}, nil
 }
 func discoverDetails(ctx context.Context, a Adapter, s Scope, key string) (out Catalog, err error) {
@@ -361,53 +327,14 @@ func (e *Engine) submitScheduleLocked(req Request, schedule *Schedule) (Run, err
 	if len(req.TaskSequence) > 0 {
 		for _, old := range e.state.Runs {
 			if migrationRunPaused(e.state, old.ID) {
-				// A new explicit request does not release a copied checkpoint.
-				// Its unknown actions still participate in normal reconciliation.
 				continue
 			}
-			work, ok := e.state.Work[old.ID]
-			sameScope := sameAccountScope(old.AccountIDs, req.AccountIDs)
-			// The console confirms an explicit, visible account list. It may
-			// reconcile an all-accounts plan only when that exact frozen list
-			// matches; never re-resolve an old unknown against today's pool.
-			if schedule == nil && len(old.AccountIDs) == 0 && len(req.AccountIDs) > 0 && ok && sameAccountScope(work.SequenceAccounts, req.AccountIDs) {
-				sameScope = true
-			}
-			if old.ProviderID != req.ProviderID || old.TaskKey != req.TaskKey || !sameScope || !slices.Equal(old.TaskSequence, req.TaskSequence) {
+			if old.ProviderID != req.ProviderID || old.TaskKey != req.TaskKey || !sameAccountScope(old.AccountIDs, req.AccountIDs) || !slices.Equal(old.TaskSequence, req.TaskSequence) {
 				continue
 			}
 			if e.running[old.ID] != nil || old.FinishedAt == nil {
 				return Run{}, ErrBusy
 			}
-			if old.Status != StatusUncertain || !ok {
-				continue
-			}
-			// Scheduled retries may resume only their own saved run. A manual
-			// request can explicitly reconcile a matching sequence from a plan.
-			if schedule != nil && old.ScheduleID != schedule.ID || len(e.running) >= 64 {
-				return Run{}, ErrBusy
-			}
-			if err := e.commit(func(state *persisted) {
-				work.CancelRequested = false
-				state.Work[old.ID] = work
-				for i := range state.Runs {
-					if state.Runs[i].ID == old.ID {
-						state.Runs[i].Status = StatusQueued
-						state.Runs[i].ErrorCode = ""
-						state.Runs[i].FinishedAt = nil
-					}
-				}
-				if schedule != nil {
-					schedule.LastRunID = old.ID
-					state.Schedules[schedule.ID] = *schedule
-				}
-			}); err != nil {
-				return Run{}, err
-			}
-			resumed := old
-			resumed.Status, resumed.ErrorCode, resumed.FinishedAt = StatusQueued, "", nil
-			e.startLocked(resumed)
-			return resumed, nil
 		}
 	}
 	if len(e.running) >= 64 || len(e.state.Work) >= 64 {
@@ -429,7 +356,7 @@ func (e *Engine) submitScheduleLocked(req Request, schedule *Schedule) (Run, err
 		}
 		if len(s.Runs) > 1000 {
 			for i, x := range s.Runs {
-				if x.Status != StatusQueued && x.Status != StatusRunning && x.Status != StatusUncertain {
+				if x.Status != StatusQueued && x.Status != StatusRunning {
 					s.Runs = append(s.Runs[:i], s.Runs[i+1:]...)
 					break
 				}
@@ -466,8 +393,7 @@ func (e *Engine) Runs() []Run {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := cloneState(e.state)
-	// The workbench and logs share this view. Keep terminal outcomes, including
-	// uncertain actions, visible and leave the original recovery cursor intact.
+	// The workbench and logs share this view.
 	for i := range s.Runs {
 		r := &s.Runs[i]
 		if (r.Status == StatusRunning || r.Status == StatusQueued) && migrationRunPaused(s, r.ID) {
@@ -520,24 +446,28 @@ func (e *Engine) perform(ctx context.Context, r Run) {
 	code := ""
 	defer func() {
 		if recover() != nil {
-			status = StatusUncertain
+			status = StatusFailed
 			code = "adapter_panic"
 		}
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		_ = e.commit(func(s *persisted) {
 			w, ok := s.Work[r.ID]
+			if e.closed && ok && !w.CancelRequested {
+				for i := range s.Runs {
+					if s.Runs[i].ID == r.ID {
+						s.Runs[i].Status = StatusQueued
+						s.Runs[i].ErrorCode = "interrupted_resume"
+					}
+				}
+				return
+			}
 			for i := range s.Runs {
 				x := &s.Runs[i]
 				if x.ID != r.ID {
 					continue
 				}
-				if e.closed && ok && !w.CancelRequested {
-					x.Status = StatusQueued
-					x.ErrorCode = "interrupted_resume"
-					return
-				}
-				if w.CancelRequested && status != StatusUncertain {
+				if w.CancelRequested {
 					status = StatusCanceled
 				}
 				now := time.Now().UTC()
@@ -545,9 +475,7 @@ func (e *Engine) perform(ctx context.Context, r Run) {
 				x.Status = status
 				x.ErrorCode = code
 			}
-			if len(r.TaskSequence) == 0 || status != StatusUncertain {
-				delete(s.Work, r.ID)
-			}
+			delete(s.Work, r.ID)
 		})
 	}()
 	if err := e.updateRun(r.ID, func(x *Run) { x.Status = StatusRunning }); err != nil {
@@ -618,15 +546,12 @@ func (e *Engine) perform(ctx context.Context, r Run) {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				result = StatusCanceled
 			}
-			if errors.Is(err, ErrUncertain) {
-				result = StatusUncertain
-				code = "verification_required"
+			if errors.Is(err, errUnconfirmed) {
+				result = StatusFailed
+				code = "operation_unconfirmed"
 			}
 		}
 		status = mergeStatus(status, result)
-		if status == StatusUncertain {
-			code = "verification_required"
-		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -640,7 +565,7 @@ func (e *Engine) perform(ctx context.Context, r Run) {
 		})
 		e.mu.Unlock()
 		if err != nil {
-			status = StatusUncertain
+			status = StatusFailed
 			code = "storage_failed"
 			return
 		}
@@ -651,7 +576,7 @@ func (e *Engine) perform(ctx context.Context, r Run) {
 	}
 }
 func mergeStatus(a, b Status) Status {
-	rank := map[Status]int{StatusSucceeded: 0, StatusSkipped: -1, StatusManual: 1, StatusCanceled: 2, StatusFailed: 3, StatusUncertain: 4}
+	rank := map[Status]int{StatusSucceeded: 0, StatusSkipped: -1, StatusManual: 1, StatusCanceled: 2, StatusFailed: 3}
 	if rank[b] > rank[a] {
 		return b
 	}
@@ -724,7 +649,7 @@ func safeErrorSummary(code string) string {
 	case "provider_rejected":
 		return "官方服务拒绝了此操作。"
 	case "operation_unconfirmed", "verification_required":
-		return "操作结果尚未确认，请先核验，不要重复提交。"
+		return "操作结果未确认到成功；本次记为失败，下次计划会重新执行。"
 	case "account_identity_changed":
 		return "账号身份或绑定发生变化，操作已停止。"
 	case "authentication_required":
@@ -801,56 +726,13 @@ func (e *Engine) record(ctx context.Context, id string, t Task, stage Stage, fn 
 	return o, err
 }
 
-// uncertainRetryAfter 是「结果未知」任务允许自愈重试的最短等待。
-//
-// 为什么需要它：写操作提交后拿不到回执时任务被标成 uncertain，而 runTask 在
-// Inspect 之后看到 uncertain 就无条件返回，任务会被永久钉死（生产账号 07936b1e
-// 每次 2 秒返回「结果未知」，永远不会真正签到）。
-//
-// 为什么不能更激进：Inspect 说 ready 并不证明上次提交没生效——状态查询可能延迟
-// 或走缓存。TestMutationResponseCannotSubstituteForVerification 锁住的正是这条。
-// 15 分钟足够覆盖常见的状态刷新延迟，同时让真正卡死的任务在下一次计划运行自愈。
-const uncertainRetryAfter = 15 * time.Minute
-
-// uncertainAge 返回某个 uncertain 键已经存在多久，以及这条记录是否带时间戳。
-//
-// hasStamp=false 表示这是旧数据（v1 时代没有 UncertainAt）。那种记录**不允许**
-// 自愈：v1 没有 attempt/receipt 绑定，无法判断当时到底提交没提交，重放就是
-// 重复提交（TestV1AcceptedStageAndCompletionCacheRequireReconciliation 锁住这条）。
-func (e *Engine) uncertainAge(key string) (time.Duration, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	at, ok := e.state.UncertainAt[key]
-	if !ok || at.IsZero() {
-		return 0, false
-	}
-	return time.Since(at), true
-}
-
 func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Status, error) {
 	key := taskKey(t)
-	e.mu.Lock()
-	_, done := e.state.Completed[key]
-	_, uncertain := e.state.Uncertain[key]
-	t.PendingVerification = uncertain
+	t.AcceptedStage = ""
 	t.actionAttempt = ""
 	t.actionStage = ""
-	if attempt, ok := e.state.Attempts[key]; ok && uncertain && receiptStage(t, attempt) != "" {
-		t.actionAttempt = attempt.Attempt
-		t.actionStage = attempt.Stage
-	}
-	t.AcceptedStage = ""
-	if receipt, ok := e.state.Receipts[key]; ok {
-		t.AcceptedStage = receiptStage(t, receipt)
-	}
-	for oldKey, pending := range e.state.PendingTasks {
-		if oldKey != key && pending.ProviderID == t.ProviderID && pending.AccountID == t.AccountID && pending.Key == t.Key {
-			if _, ok := e.state.Uncertain[oldKey]; ok {
-				e.mu.Unlock()
-				return StatusUncertain, ErrUncertain
-			}
-		}
-	}
+	e.mu.Lock()
+	_, done := e.state.Completed[key]
 	e.mu.Unlock()
 	if done && (t.Once || t.OncePerDay) {
 		// 本周期此前已完成，所以这次不再重复执行。结果仍是 Skipped（没有
@@ -869,41 +751,6 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 	if o.Phase == "done" {
 		return e.confirm(id, key, t)
 	}
-	if uncertain {
-		// 2026-12-10：这里原来无条件返回 Uncertain，任务会被永久钉死——生产账号
-		// 07936b1e 每次 2 秒返回「结果未知」，永远不会真正签到。
-		//
-		// 但**不能**因为 Inspect 说 ready 就重放：写操作可能已经生效，只是状态
-		// 查询有延迟或缓存（TestMutationResponseCannotSubstituteForVerification
-		// 锁住的正是这条）。安全的重试必须同时满足：
-		//   1. Inspect 的权威读回说「还没做」（ready / claimable）
-		//   2. 距上一次提交已经超过 uncertainRetryAfter
-		// 时间窗口是必要的：它排除了「刚提交、状态还没刷新」这种最常见的情况，
-		// 只处理真正卡死（进程重启、批次换过、上游丢失）的任务。
-		if o.Phase == "ready" || o.Phase == "claimable" {
-			age, stamped := e.uncertainAge(key)
-			if stamped && age >= uncertainRetryAfter {
-				e.mu.Lock()
-				clearErr := e.commit(func(s *persisted) {
-					delete(s.Uncertain, key)
-					delete(s.UncertainAt, key)
-					delete(s.PendingTasks, key)
-					delete(s.Receipts, key)
-					delete(s.Attempts, key)
-				})
-				e.mu.Unlock()
-				if clearErr != nil {
-					return StatusFailed, clearErr
-				}
-				uncertain = false
-				t.PendingVerification = false
-			} else {
-				return StatusUncertain, ErrUncertain
-			}
-		} else {
-			return StatusUncertain, ErrUncertain
-		}
-	}
 	if t.ManualOnly || o.Phase == "manual" {
 		return StatusManual, nil
 	}
@@ -912,7 +759,7 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 	for {
 		if ctx.Err() != nil {
 			if executed || claimed {
-				return StatusUncertain, ErrUncertain
+				return StatusFailed, errUnconfirmed
 			}
 			return StatusCanceled, ctx.Err()
 		}
@@ -932,14 +779,14 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 			return StatusSkipped, nil
 		case "ready":
 			if executed {
-				return StatusUncertain, ErrUncertain
+				return StatusFailed, errUnconfirmed
 			}
 			executed = true
 			stage = StageExecute
 			action = func(stageCtx context.Context) (Observation, error) { return a.Execute(stageCtx, t) }
 		case "claimable":
 			if claimed {
-				return StatusUncertain, ErrUncertain
+				return StatusFailed, errUnconfirmed
 			}
 			claimed = true
 			stage = StageClaim
@@ -952,84 +799,9 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 			t.AcceptedStage = ""
 			t.actionAttempt = randomID()
 			t.actionStage = stage
-			// Commit uncertainty BEFORE sending a mutating request. On crash/retry, only
-			// authoritative read-back may clear this; never blindly replay a mutation.
-			e.mu.Lock()
-			previousStage, hadPrevious := e.state.Uncertain[key]
-			previousAt, hadPreviousAt := e.state.UncertainAt[key]
-			previousTask := e.state.PendingTasks[key]
-			previousReceipt, hadReceipt := e.state.Receipts[key]
-			previousAttempt, hadAttempt := e.state.Attempts[key]
-			if len(e.state.PendingTasks) >= 1000 {
-				if _, exists := e.state.PendingTasks[key]; !exists {
-					e.mu.Unlock()
-					return StatusFailed, ErrBusy
-				}
-			}
-			err = e.commit(func(s *persisted) {
-				s.Uncertain[key] = stage
-				if s.UncertainAt == nil {
-					s.UncertainAt = map[string]time.Time{}
-				}
-				s.UncertainAt[key] = time.Now().UTC()
-				if s.Attempts == nil {
-					s.Attempts = map[string]actionReceipt{}
-				}
-				s.Attempts[key] = actionReceipt{Attempt: t.actionAttempt, Stage: stage, Binding: actionBinding(t, stage)}
-				delete(s.Receipts, key)
-				if s.PendingTasks == nil {
-					s.PendingTasks = map[string]Task{}
-				}
-				pending := t
-				pending.State = nil
-				pending.PendingVerification = true
-				s.PendingTasks[key] = pending
-			})
-			e.mu.Unlock()
-			if err != nil {
-				return StatusFailed, err
-			}
 			result, actionErr := e.record(ctx, id, t, stage, action)
 			outcome := actionOutcome(t, stage, result)
 			if outcome == "not_submitted" || outcome == "rejected" {
-				err = func() error {
-					e.mu.Lock()
-					defer e.mu.Unlock()
-					return e.commit(func(s *persisted) {
-						delete(s.Uncertain, key)
-						delete(s.UncertainAt, key)
-						delete(s.PendingTasks, key)
-						delete(s.Receipts, key)
-						delete(s.Attempts, key)
-						if hadPrevious {
-							s.Uncertain[key] = previousStage
-							s.PendingTasks[key] = previousTask
-							if hadPreviousAt {
-								if s.UncertainAt == nil {
-									s.UncertainAt = map[string]time.Time{}
-								}
-								s.UncertainAt[key] = previousAt
-							}
-						}
-						if hadReceipt {
-							// JSON cloning omits an emptied receipt map. The last
-							// receipt must be as recoverable as one among many.
-							if s.Receipts == nil {
-								s.Receipts = map[string]actionReceipt{}
-							}
-							s.Receipts[key] = previousReceipt
-						}
-						if hadAttempt {
-							if s.Attempts == nil {
-								s.Attempts = map[string]actionReceipt{}
-							}
-							s.Attempts[key] = previousAttempt
-						}
-					})
-				}()
-				if err != nil || hadPrevious {
-					return StatusUncertain, ErrUncertain
-				}
 				if ctx.Err() != nil {
 					return StatusCanceled, ctx.Err()
 				}
@@ -1045,23 +817,9 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 				return StatusSkipped, nil
 			}
 			if actionErr != nil {
-				return StatusUncertain, ErrUncertain
+				return StatusFailed, actionErr
 			}
 			if outcome == "accepted" {
-				e.mu.Lock()
-				err = e.commit(func(s *persisted) {
-					if s.Receipts == nil {
-						s.Receipts = map[string]actionReceipt{}
-					}
-					s.Receipts[key] = actionReceipt{Attempt: t.actionAttempt, Stage: stage, Binding: actionBinding(t, stage)}
-					pending := s.PendingTasks[key]
-					pending.AcceptedStage = stage
-					s.PendingTasks[key] = pending
-				})
-				e.mu.Unlock()
-				if err != nil {
-					return StatusUncertain, ErrUncertain
-				}
 				t.AcceptedStage = stage
 			}
 		}
@@ -1073,17 +831,17 @@ func (e *Engine) runTask(ctx context.Context, id string, t Task, a Adapter) (Sta
 			if !executed && !claimed {
 				return StatusCanceled, ctx.Err()
 			}
-			return StatusUncertain, ErrUncertain
+			return StatusFailed, errUnconfirmed
 		}
 		o, err = e.record(ctx, id, t, StageVerify, func(stageCtx context.Context) (Observation, error) { return a.Verify(stageCtx, t) })
 		if err != nil {
-			if !executed && !claimed {
-				if ctx.Err() != nil {
-					return StatusCanceled, ctx.Err()
-				}
-				return StatusFailed, err
+			if executed || claimed {
+				return StatusFailed, errUnconfirmed
 			}
-			return StatusUncertain, ErrUncertain
+			if ctx.Err() != nil {
+				return StatusCanceled, ctx.Err()
+			}
+			return StatusFailed, err
 		}
 		if delay < e.opts.PollMax {
 			delay *= 2
@@ -1104,11 +862,6 @@ func (e *Engine) confirm(id, key string, t Task) (Status, error) {
 			work.Confirmed[key] = true
 			s.Work[id] = work
 		}
-		delete(s.Uncertain, key)
-		delete(s.UncertainAt, key)
-		delete(s.PendingTasks, key)
-		delete(s.Receipts, key)
-		delete(s.Attempts, key)
 		if t.Once || t.OncePerDay {
 			s.Completed[key] = time.Now().UTC()
 		}
@@ -1175,9 +928,6 @@ func (e *Engine) ImportDefaultSchedulesOnce(generation string, schedules []Sched
 	}
 	if e.state.OfflineMigrationHold || e.state.ScheduleDefaultImports[generation] {
 		return 0, nil
-	}
-	if len(e.state.PendingTasks) > 0 || len(e.state.Receipts) > 0 || len(e.state.Attempts) > 0 {
-		return 0, fmt.Errorf("%w: in_flight_mutations", ErrLegacyScheduleImportBlocked)
 	}
 	for _, s := range prepared {
 		if e.adapters[s.ProviderID] == nil {
@@ -1292,17 +1042,12 @@ func (e *Engine) ImportLegacySchedulesOnce(schedules []Schedule) (bool, error) {
 
 // legacyScheduleImportDecision separates "user-owned plans exist" (never
 // overwrite → blocked) from "only history exists, no plans at all" (safe to
-// import the legacy read-only plans). Runs/Completed/Uncertain/Work/Attempts
-// are execution history, not user plans: with schedules empty they must not
-// permanently prevent restoring the balance plan after a bridge upgrade
-// (P2-02). Anything else that could represent an in-flight mutation keeps the
-// import blocked.
+// import the legacy read-only plans). Runs/Completed/Work are execution
+// history, not user plans: with schedules empty they must not permanently
+// prevent restoring the balance plan after a bridge upgrade (P2-02).
 func legacyScheduleImportDecision(state persisted) (apply bool, blocked string) {
 	if len(state.Schedules) > 0 {
 		return false, "existing_schedules"
-	}
-	if len(state.PendingTasks) > 0 || len(state.Receipts) > 0 || len(state.Attempts) > 0 {
-		return false, "in_flight_mutations"
 	}
 	return true, ""
 }

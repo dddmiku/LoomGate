@@ -109,7 +109,7 @@ func TestKeepaliveRegisteredForAllRealmsSavesThenReadsBack(t *testing.T) {
 	}
 }
 
-func TestKeepaliveUnknownNeverReplaysAndSessionDisablePolicy(t *testing.T) {
+func TestKeepaliveFailedRefreshAllowsNextRunAndSessionDisablePolicy(t *testing.T) {
 	for _, mode := range []string{"unknown", "manual", "review", "session_dead", "disabled_while_refreshing"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
@@ -148,13 +148,13 @@ func TestKeepaliveUnknownNeverReplaysAndSessionDisablePolicy(t *testing.T) {
 			e := keepaliveEngine(t, path, "workbuddy", adapter)
 			run := runKeepalive(t, e, "workbuddy", a.UID)
 			if mode == "unknown" {
-				if run.Status != taskengine.StatusUncertain {
+				if run.Status != taskengine.StatusFailed {
 					t.Fatal("unknown incorrectly completed")
 				}
 				e.Close()
 				e = keepaliveEngine(t, path, "workbuddy", adapter)
-				if runKeepalive(t, e, "workbuddy", a.UID).Status != taskengine.StatusUncertain || calls.Load() != 1 {
-					t.Fatal("unknown refresh replayed")
+				if runKeepalive(t, e, "workbuddy", a.UID).Status != taskengine.StatusFailed || calls.Load() != 2 {
+					t.Fatal("failed refresh did not let the next run execute")
 				}
 			}
 			defer e.Close()
@@ -171,69 +171,6 @@ func TestKeepaliveUnknownNeverReplaysAndSessionDisablePolicy(t *testing.T) {
 				t.Fatal("concurrent manual disable revived")
 			}
 		})
-	}
-}
-
-func TestKeepaliveEncryptedResponseRecoversSaveFailureWithoutRefresh(t *testing.T) {
-	root := t.TempDir()
-	p := pool.New("")
-	defer p.Close()
-	a := keepaliveAccount(t, root, "synthetic-recover", "cn")
-	p.Add(a)
-	v, err := accountvault.Open(filepath.Join(root, "secure"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
-	var calls atomic.Int32
-	original, _ := os.ReadFile(a.FilePath)
-	refresh := func(context.Context, *auth.Auth) (auth.TokenUpdate, error) {
-		calls.Add(1)
-		if err := os.Remove(a.FilePath); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(a.FilePath, 0700); err != nil {
-			t.Fatal(err)
-		}
-		return auth.TokenUpdate{AccessToken: "synthetic-pending", ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
-	}
-	adapter, err := NewAccounts(p, nil, "workbuddy", time.Hour, AccountsOptions{RefreshVault: v, Refresh: refresh})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(root, "engine.json")
-	e := keepaliveEngine(t, path, "workbuddy", adapter)
-	if r := runKeepalive(t, e, "workbuddy", a.UID); r.Status != taskengine.StatusUncertain {
-		t.Fatal("failed disk save incorrectly succeeded")
-	}
-	e.Close()
-	if a.Snapshot().AccessToken != "synthetic-original" {
-		t.Fatal("memory published before persistence")
-	}
-	if err = os.Remove(a.FilePath); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(a.FilePath, original, 0600); err != nil {
-		t.Fatal(err)
-	}
-	v.Close()
-	v, err = accountvault.Open(filepath.Join(root, "secure"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer v.Close()
-	adapter, err = NewAccounts(p, nil, "workbuddy", time.Hour, AccountsOptions{RefreshVault: v, Refresh: refresh})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e = keepaliveEngine(t, path, "workbuddy", adapter)
-	defer e.Close()
-	if r := runKeepalive(t, e, "workbuddy", a.UID); r.Status != taskengine.StatusSucceeded || calls.Load() != 1 {
-		t.Fatal("stored response recovery reissued refresh or failed")
-	}
-	persisted, err := a.PersistedRevision()
-	if err != nil || persisted != a.CredentialRevision() {
-		t.Fatal("recovered credential mismatch")
 	}
 }
 
@@ -265,12 +202,12 @@ func TestKeepaliveStaleRefreshCannotOverwriteConcurrentRelogin(t *testing.T) {
 	e := keepaliveEngine(t, filepath.Join(root, "engine.json"), "workbuddy", adapter)
 	defer e.Close()
 	r := runKeepalive(t, e, "workbuddy", a.UID)
-	if r.Status != taskengine.StatusUncertain || a.Snapshot().AccessToken != "synthetic-relogin" {
+	if r.Status != taskengine.StatusFailed || a.Snapshot().AccessToken != "synthetic-relogin" {
 		t.Fatal("stale refresh overwrote relogin")
 	}
 	runKeepalive(t, e, "workbuddy", a.UID)
-	if calls.Load() != 1 {
-		t.Fatal("conflicting refresh replayed")
+	if calls.Load() != 2 {
+		t.Fatal("failed refresh did not let the next run execute")
 	}
 }
 

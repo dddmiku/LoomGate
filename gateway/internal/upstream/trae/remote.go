@@ -655,8 +655,64 @@ func maxModeFields(custom map[string]any) map[string]any {
 	}
 }
 
-// createRemoteSession 建会话（两步协议的第 1 步）。
+// remoteInProgressDelay 解析 Remote 建会话返回的「同一账号已有操作在跑」。
+// 上游用 HTTP 409 + 业务码 991210 表示，并给出 retry_after_seconds；这个
+// 拒绝与请求体无关，短暂等待后重试通常就能成功，不必直接回落到受限流影响
+// 的 llm_utils_chat 通道。
+func remoteInProgressDelay(err error) (time.Duration, bool) {
+	httpErr, ok := err.(*remoteHTTPError)
+	if !ok || httpErr.status != http.StatusConflict {
+		return 0, false
+	}
+	var payload struct {
+		Code  int `json:"code"`
+		Error struct {
+			Reason            string `json:"reason"`
+			RetryAfterSeconds int    `json:"retry_after_seconds"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(httpErr.body), &payload) != nil || payload.Code != 991210 || payload.Error.Reason != "operation_in_progress" {
+		return 0, false
+	}
+	seconds := payload.Error.RetryAfterSeconds
+	if seconds < 1 {
+		seconds = 1
+	}
+	if seconds > 3 {
+		seconds = 3
+	}
+	return time.Duration(seconds) * time.Second, true
+}
+
+const remoteInProgressMaxRetries = 2
+
+// createRemoteSession 建会话（两步协议的第 1 步）。遇到 operation_in_progress
+// 时按上游给的 retry_after_seconds 短暂等待并重试，最多重试两次。
 func createRemoteSession(ctx context.Context, a *auth.Auth, body []byte) (remoteSession, error) {
+	var lastErr error
+	for attempt := 0; attempt <= remoteInProgressMaxRetries; attempt++ {
+		session, err := createRemoteSessionOnce(ctx, a, body)
+		if err == nil {
+			return session, nil
+		}
+		wait, ok := remoteInProgressDelay(err)
+		if !ok || attempt == remoteInProgressMaxRetries {
+			return remoteSession{}, err
+		}
+		log.Printf("INFO: [trae] Remote 会话正在处理中，等待 %s 后重试建会话（%d/%d）", wait, attempt+1, remoteInProgressMaxRetries)
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return remoteSession{}, ctx.Err()
+		}
+		lastErr = err
+	}
+	return remoteSession{}, lastErr
+}
+
+func createRemoteSessionOnce(ctx context.Context, a *auth.Auth, body []byte) (remoteSession, error) {
 	started := time.Now()
 	defer observeSpan(ctx, "create", started)
 	// 排障开关：WB2API_DUMP_REMOTE_BODY=1 时把建会话体整段打进日志。

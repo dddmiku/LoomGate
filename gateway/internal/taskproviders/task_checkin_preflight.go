@@ -46,12 +46,6 @@ func (m *checkinRefreshModule) Inspect(ctx context.Context, a *auth.Auth, t task
 	if err := ctx.Err(); err != nil {
 		return taskengine.Observation{}, err
 	}
-	if t.PendingVerification {
-		if m.keepalive == nil {
-			return observation("pending", "上次预刷新结果未确认；缺少安全存储，保持核验状态。"), nil
-		}
-		return m.keepalive.inspect(ctx, a, t, true)
-	}
 	if a.FilePath == "" {
 		return observation("blocked", "凭据文件或访问会话缺失，未执行签到。"), nil
 	}
@@ -61,21 +55,6 @@ func (m *checkinRefreshModule) Inspect(ctx context.Context, a *auth.Auth, t task
 	}
 	if persisted != a.CredentialRevision() || t.PeriodKey != a.CredentialRevision() {
 		return observation("blocked", "账号凭据文件与当前账号状态不一致，未执行签到。"), nil
-	}
-	if m.keepalive != nil {
-		record, _, recordErr := m.keepalive.load(a)
-		if recordErr != nil {
-			return observation("blocked", "历史凭据续期状态不可读取，未执行签到。"), nil
-		}
-		if record.Before != "" && !record.Verified && record.State != "rejected" {
-			// 与 task_keepalive.go 同一口径：超时的 accepted 记录允许重来，
-			// 否则这个账号会被永久挡在签到之外，用户没有任何自救手段。
-			if record.State == "accepted" && refreshRecordExpired(record) {
-				// 落到下面的窗口判断：凭据没过期就正常通过，过期就走续期。
-			} else {
-				return observation("blocked", "历史凭据续期结果尚未核验，未执行签到。"), nil
-			}
-		}
 	}
 	if !a.NeedsRefresh(10 * time.Minute) {
 		return observation("done", "官方凭据仍在 10 分钟安全窗口外；只读预检通过，未刷新。"), nil

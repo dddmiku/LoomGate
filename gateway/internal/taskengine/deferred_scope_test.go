@@ -14,26 +14,7 @@ import (
 	"workbuddy2api/internal/taskengine"
 )
 
-type deferredScopeEvidence struct {
-	Uncertain    map[string]json.RawMessage `json:"uncertain"`
-	PendingTasks map[string]json.RawMessage `json:"pending_tasks"`
-	Attempts     map[string]json.RawMessage `json:"attempts"`
-}
-
-func readDeferredScopeEvidence(t *testing.T, path string) deferredScopeEvidence {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state deferredScopeEvidence
-	if err = json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	return state
-}
-
-func TestDeferredBroadPlanUnknownAccountDoesNotBlockAnotherAccount(t *testing.T) {
+func TestDeferredBroadPlanContinuesAfterOneAccountFails(t *testing.T) {
 	for _, scope := range []struct {
 		name string
 		ids  []string
@@ -80,7 +61,7 @@ func TestDeferredBroadPlanUnknownAccountDoesNotBlockAnotherAccount(t *testing.T)
 			adapter := &deferredAdapter{behaviorAdapter: base}
 			adapter.take = func(_ context.Context, _ time.Time, plans []taskengine.Schedule) ([]taskengine.Request, error) {
 				if len(plans) != 1 || plans[0].ID != "fake-plan" || !reflect.DeepEqual(plans[0].AccountIDs, scope.ids) {
-					t.Errorf("pending account hid or changed the broad plan: %+v", plans)
+					t.Errorf("failed account hid or changed the broad plan: %+v", plans)
 					return nil, nil
 				}
 				reservations.Add(1)
@@ -91,26 +72,23 @@ func TestDeferredBroadPlanUnknownAccountDoesNotBlockAnotherAccount(t *testing.T)
 				t.Fatal(err)
 			}
 			original := awaitBehaviorRun(t, e, submitBehavior(t, e, taskengine.Request{ProviderID: "fake", TaskKey: "checkin", AccountIDs: []string{"account-a"}}).ID)
-			if original.Status != taskengine.StatusUncertain || aExecutes.Load() != 1 {
-				t.Fatalf("account A did not create a real unknown execution: status=%s executes=%d", original.Status, aExecutes.Load())
+			if original.Status != taskengine.StatusFailed || aExecutes.Load() != 1 {
+				t.Fatalf("account A did not finish as failed: status=%s executes=%d", original.Status, aExecutes.Load())
 			}
-			// Close only after the genuine unknown action. Reopening makes the
-			// retained evidence independent of worker cleanup timing and proves
-			// the all/multi-account rule also survives durable recovery.
 			if err := e.Close(); err != nil {
 				t.Fatal(err)
 			}
-			before := readDeferredScopeEvidence(t, path)
-			if len(before.Uncertain) != 1 || len(before.PendingTasks) != 1 || len(before.Attempts) != 1 {
-				t.Fatal("unknown action did not retain uncertainty, pending task and attempt")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for key, raw := range before.PendingTasks {
-				var pending taskengine.Task
-				if err := json.Unmarshal(raw, &pending); err != nil {
-					t.Fatal(err)
-				}
-				if pending.AccountID != "account-a" || pending.Key != "checkin" || before.Uncertain[key] == nil || before.Attempts[key] == nil {
-					t.Fatal("retained evidence does not belong to account A's original checkin")
+			var document map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &document); err != nil {
+				t.Fatal(err)
+			}
+			for _, field := range []string{"uncertain", "pending_tasks", "receipts", "attempts"} {
+				if _, present := document[field]; present {
+					t.Fatalf("removed pending-verification field %q was persisted", field)
 				}
 			}
 			e = openBehaviorEngine(t, taskengine.Options{Path: path})
@@ -141,12 +119,6 @@ func TestDeferredBroadPlanUnknownAccountDoesNotBlockAnotherAccount(t *testing.T)
 			}
 			if aExecutes.Load() != 1 || bExecutes.Load() != 1 {
 				t.Fatalf("recovery replayed A or did not execute B once: A=%d B=%d", aExecutes.Load(), bExecutes.Load())
-			}
-			if err = e.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if after := readDeferredScopeEvidence(t, path); !reflect.DeepEqual(before, after) {
-				t.Fatal("B's recovery changed A's unresolved uncertainty, pending task or attempt evidence")
 			}
 		})
 	}

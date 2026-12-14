@@ -1,8 +1,9 @@
 // ═══ 更新日志 ═══
 // 2026-10-15：初版——Remote 会话端点回落（工具轮次超限 3004）的回归。
 // 2026-10-16：Remote 升为主路径后的重写——扁平化（prompt.go）、压缩链、
-//             custom_model 绑定、max 六件套、事件转译（content 优先 +
-//             finish summary 兜底）、首事件超时。
+//
+//	custom_model 绑定、max 六件套、事件转译（content 优先 +
+//	finish summary 兜底）、首事件超时。
 //
 // 本文件锁定的核心实测结论（2026-10-15，1047 条真实会话，同一账号交替对照）：
 //
@@ -353,11 +354,11 @@ func TestRemoteHeadersAreWebShaped(t *testing.T) {
 	a := testAuth()
 	h := remoteHeaders(a, true)
 	checks := map[string]string{
-		"Authorization":         "Cloud-IDE-JWT " + a.AccessToken,
-		"X-Trae-Client-Type":   "web",
-		"Origin":                "https://solo.trae.cn",
-		"Referer":               "https://solo.trae.cn/",
-		"x-user-region":        "CN",
+		"Authorization":          "Cloud-IDE-JWT " + a.AccessToken,
+		"X-Trae-Client-Type":     "web",
+		"Origin":                 "https://solo.trae.cn",
+		"Referer":                "https://solo.trae.cn/",
+		"x-user-region":          "CN",
 		"X-Preferenced-Language": "zh-CN",
 	}
 	for key, want := range checks {
@@ -1034,5 +1035,23 @@ func TestChatStreamRemoteDisabledGoesLegacy(t *testing.T) {
 	}
 	if remoteCalled != 0 {
 		t.Errorf("WB2API_TRAE_REMOTE=0 时不应碰 Remote（调用 %d 次）", remoteCalled)
+	}
+}
+
+func TestRemoteInProgressDelayParsesRetryAfter(t *testing.T) {
+	err := &remoteHTTPError{status: http.StatusConflict, body: `{"code":991210,"error":{"reason":"operation_in_progress","retry_after_seconds":1},"message":"operation_in_progress"}`}
+	wait, ok := remoteInProgressDelay(err)
+	if !ok || wait != time.Second {
+		t.Fatalf("wait=%v ok=%v", wait, ok)
+	}
+	if _, ok := remoteInProgressDelay(&remoteHTTPError{status: http.StatusConflict, body: `{"code":1}`}); ok {
+		t.Fatal("unrelated conflict must not be retried")
+	}
+	if _, ok := remoteInProgressDelay(&remoteHTTPError{status: http.StatusInternalServerError, body: err.body}); ok {
+		t.Fatal("only HTTP 409 is an in-progress conflict")
+	}
+	slow := &remoteHTTPError{status: http.StatusConflict, body: `{"code":991210,"error":{"reason":"operation_in_progress","retry_after_seconds":60}}`}
+	if wait, ok := remoteInProgressDelay(slow); !ok || wait != 3*time.Second {
+		t.Fatalf("retry delay must be capped, got %v ok=%v", wait, ok)
 	}
 }

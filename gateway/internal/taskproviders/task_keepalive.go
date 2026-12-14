@@ -242,20 +242,6 @@ func (m *keepaliveModule) inspect(ctx context.Context, a *auth.Auth, t taskengin
 		}
 		return observation("done", "官方续期响应已核验，账号凭据已保存并重新读取确认。"), nil
 	}
-	if t.PendingVerification {
-		return observation("pending", "本次续期缺少匹配的接受响应，历史成功不能确认本次结果。"), nil
-	}
-	if record.Before != "" && !record.Verified && record.State != "rejected" {
-		// 2026-12-10：一条 accepted 但始终没被核验的记录会把账号永久卡死——
-		// 预检每次 blocked，签到永远不执行，用户完全无法推进。加了自愈窗口：
-		// 超过 refreshRecordStaleAfter 就当作「那次尝试已经无法核对」，允许重来。
-		// 之所以敢这样：刷新是幂等的（用同一 refresh token 再换一次），
-		// 而继续 blocked 等于账号永久不可用。
-		if record.State == "accepted" && refreshRecordExpired(record) {
-			return observation("ready", "上次续期响应已超时未核验，按可重试处理。"), nil
-		}
-		return observation("blocked", "前次续期尚未确认，需先恢复或核验，不能再次刷新。"), nil
-	}
 	if t.PeriodKey != a.CredentialRevision() {
 		return observation("blocked", "账号凭据版本已变化，请读取最新任务。"), nil
 	}

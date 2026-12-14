@@ -106,7 +106,7 @@ func TestTaskResultsRecordSixAccountFinalOutcomes(t *testing.T) {
 	}
 }
 
-func TestTaskResultsUnknownDoesNotBecomeSuccessOrClearEvidence(t *testing.T) {
+func TestTaskResultsUnknownActionIsRecordedAsFailed(t *testing.T) {
 	e := resultsTestEngine(t, "")
 	task := resultsTestTask("account-0")
 	if err := e.Register("stats", &taskResultsFixture{tasks: []Task{task}, unknown: true}); err != nil {
@@ -117,13 +117,8 @@ func TestTaskResultsUnknownDoesNotBecomeSuccessOrClearEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	run = resultsWait(t, e, run.ID)
-	if run.Status != StatusUncertain || len(run.TaskResults) != 1 || run.TaskResults[0].Status != StatusUncertain {
-		t.Fatalf("unknown task did not remain unknown: %+v", run.TaskResults)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if len(e.state.Uncertain) != 1 || len(e.state.PendingTasks) != 1 || len(e.state.Attempts) != 1 {
-		t.Fatal("result projection changed protected action evidence")
+	if run.Status != StatusFailed || len(run.TaskResults) != 1 || run.TaskResults[0].Status != StatusFailed {
+		t.Fatalf("unknown task was not recorded as failed: %+v", run.TaskResults)
 	}
 }
 
@@ -161,7 +156,7 @@ func TestTaskResultsProjectionFailureDoesNotChangeBusinessReturn(t *testing.T) {
 	}
 }
 
-func TestTaskResultsUpsertAndUnknownPrioritySurviveRestart(t *testing.T) {
+func TestTaskResultsUpsertSurvivesRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tasks.json")
 	e := resultsTestEngine(t, path)
 	task := resultsTestTask("account-0")
@@ -176,32 +171,13 @@ func TestTaskResultsUpsertAndUnknownPrioritySurviveRestart(t *testing.T) {
 	if run := e.Runs()[0]; len(run.TaskResults) != 1 || run.TaskResults[0].Status != StatusSucceeded {
 		t.Fatal("reconciliation appended duplicate result instances")
 	}
-	task.actionAttempt = "0123456789abcdef0123456789abcdef"
-	task.actionStage = StageClaim
-	if err := e.commit(func(state *persisted) {
-		key := taskKey(task)
-		state.Uncertain[key] = StageClaim
-		if state.PendingTasks == nil {
-			state.PendingTasks = map[string]Task{}
-		}
-		if state.Attempts == nil {
-			state.Attempts = map[string]actionReceipt{}
-		}
-		state.PendingTasks[key] = task
-		state.Attempts[key] = actionReceipt{Attempt: task.actionAttempt, Stage: StageClaim, Binding: actionBinding(task, StageClaim)}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.recordTaskResult("projection-run", task, StatusSucceeded); err != nil {
-		t.Fatal(err)
-	}
 	if err := e.Close(); err != nil {
 		t.Fatal(err)
 	}
 	e = resultsTestEngine(t, path)
 	run := e.Runs()[0]
-	if len(run.TaskResults) != 1 || run.TaskResults[0].Status != StatusUncertain || len(e.state.Uncertain) != 1 || len(e.state.Attempts) != 1 {
-		t.Fatal("restart lost unique results or uncertainty priority")
+	if len(run.TaskResults) != 1 || run.TaskResults[0].Status != StatusSucceeded {
+		t.Fatal("restart lost the unique account result")
 	}
 }
 
@@ -211,7 +187,7 @@ func TestTaskResultsLimitDoesNotEvictOrAffectExistingResults(t *testing.T) {
 	if err := e.commit(func(state *persisted) {
 		run := resultProjectionRun(task)
 		for i := 0; i < maxTaskResults; i++ {
-			run.TaskResults = append(run.TaskResults, TaskResult{AccountID: task.AccountID, TaskKey: task.Key, PeriodKey: fmt.Sprintf("period-%d", i), Status: StatusUncertain})
+			run.TaskResults = append(run.TaskResults, TaskResult{AccountID: task.AccountID, TaskKey: task.Key, PeriodKey: fmt.Sprintf("period-%d", i), Status: StatusFailed})
 		}
 		state.Runs = append(state.Runs, run)
 	}); err != nil {
@@ -225,7 +201,7 @@ func TestTaskResultsLimitDoesNotEvictOrAffectExistingResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := e.Runs()[0]
-	if len(run.TaskResults) != maxTaskResults || run.TaskResults[0].Status != StatusSucceeded || run.TaskResults[maxTaskResults-1].Status != StatusUncertain {
+	if len(run.TaskResults) != maxTaskResults || run.TaskResults[0].Status != StatusSucceeded || run.TaskResults[maxTaskResults-1].Status != StatusFailed {
 		t.Fatal("bound evicted prior results or prevented an existing instance update")
 	}
 }

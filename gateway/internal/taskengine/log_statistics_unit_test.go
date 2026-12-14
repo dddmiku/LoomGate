@@ -17,10 +17,10 @@ func TestTaskLogStatisticsDeduplicateAndPrioritizeAccountOutcomes(t *testing.T) 
 	r := Run{TaskResultTracking: true, Status: StatusSucceeded, AccountIDs: []string{"account-a", "account-b", "account-c"}, TaskResults: []TaskResult{
 		logResult("account-a", "checkin", StatusSucceeded), logResult("account-a", "balance", StatusSkipped),
 		logResult("account-b", "checkin", StatusManual), logResult("account-b", "balance", StatusFailed),
-		logResult("account-c", "first", StatusSucceeded), logResult("account-c", "second", StatusUncertain),
+		logResult("account-c", "first", StatusSucceeded), logResult("account-c", "second", StatusFailed),
 	}}
 	s := taskLogStatistics(r)
-	if s.Accounts != 3 || s.Verified != 1 || s.Failed != 1 || s.Uncertain != 1 || s.Manual != 0 || s.Skipped != 0 {
+	if s.Accounts != 3 || s.Verified != 1 || s.Failed != 2 || s.Manual != 0 || s.Skipped != 0 {
 		t.Fatalf("task/stage rows inflated account totals: %+v", s)
 	}
 }

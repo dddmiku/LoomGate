@@ -96,7 +96,7 @@ func TestStoreLeaseExcludesOtherInstancesAndProcesses(t *testing.T) {
 	}
 }
 
-func TestAbruptProcessDeathRestoresUncertaintyAndDoesNotReplayMutation(t *testing.T) {
+func TestAbruptProcessDeathSettlesFailedAndNextRunProceeds(t *testing.T) {
 	dir := t.TempDir()
 	path, marker := filepath.Join(dir, "state.json"), filepath.Join(dir, "entered.marker")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -135,10 +135,10 @@ func TestAbruptProcessDeathRestoresUncertaintyAndDoesNotReplayMutation(t *testin
 	}
 	_ = cmd.Wait()
 	waited = true
-	e := openBehaviorEngine(t, taskengine.Options{Path: path})
+	e := openBehaviorEngine(t, taskengine.Options{Path: path, Timeout: 80 * time.Millisecond})
 	recovered := e.Runs()
-	if len(recovered) != 1 || recovered[0].Status != taskengine.StatusUncertain || recovered[0].FinishedAt == nil {
-		t.Fatalf("interrupted state was not recovered as uncertain: %+v", recovered)
+	if len(recovered) != 1 || recovered[0].Status != taskengine.StatusFailed || recovered[0].ErrorCode != "interrupted_restart" || recovered[0].FinishedAt == nil {
+		t.Fatalf("interrupted state was not settled as failed: %+v", recovered)
 	}
 	task := syntheticTask("fake", "account-a", "once")
 	task.Once = true
@@ -157,13 +157,13 @@ func TestAbruptProcessDeathRestoresUncertaintyAndDoesNotReplayMutation(t *testin
 	}
 	registerBehavior(t, e, "fake", a)
 	retry := awaitBehaviorRun(t, e, submitBehavior(t, e, taskengine.Request{ProviderID: "fake"}).ID)
-	if retry.Status != taskengine.StatusUncertain || executions.Load() != 0 {
-		t.Fatalf("unknown mutation replayed or lost: status=%s executions=%d", retry.Status, executions.Load())
+	if retry.Status != taskengine.StatusSucceeded || executions.Load() != 0 {
+		t.Fatalf("next run did not proceed from verified state without replaying: status=%s executions=%d", retry.Status, executions.Load())
 	}
 	authoritativeDone.Store(true)
 	reconciled := awaitBehaviorRun(t, e, submitBehavior(t, e, taskengine.Request{ProviderID: "fake"}).ID)
-	if reconciled.Status != taskengine.StatusSucceeded || executions.Load() != 0 {
-		t.Fatalf("authoritative completion did not reconcile: status=%s executions=%d", reconciled.Status, executions.Load())
+	if reconciled.Status != taskengine.StatusSkipped || executions.Load() != 0 {
+		t.Fatalf("completed once task was not skipped: status=%s executions=%d", reconciled.Status, executions.Load())
 	}
 	if err := e.Close(); err != nil {
 		t.Fatal(err)

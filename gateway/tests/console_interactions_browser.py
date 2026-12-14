@@ -1500,7 +1500,7 @@ def migration_pause_visible(browser, base):
                         dict(id='active', provider_id='workbuddy', task_key='balance',
                              account_ids=['fixture-workbuddy'], status='running',
                              started_at='2026-12-13T02:00:00Z')]
-                return answer(route, dict(schedules=self.plans, runs=runs, pending_actions=[], pending_unidentified_count=0))
+                return answer(route, dict(schedules=self.plans, runs=runs))
             return super().route(route)
     f = PauseFixture(browser, base)
     try:
@@ -1512,40 +1512,6 @@ def migration_pause_visible(browser, base):
         frozen = f.page.locator('[data-plan-row=fixture-plan-checkin] [data-plan-history]').inner_text()
         assert '迁移暂停' in frozen and '执行中' not in frozen and '排队中' not in frozen
         assert '执行中' in f.page.locator('[data-plan-row=fixture-plan-balance] [data-plan-history]').inner_text()
-        assert not f.run_bodies
-    finally:
-        f.close()
-
-
-def plan_pending_follows_saved_scope(browser, base):
-    class ScopeFixture(Fixture):
-        def route(self, route):
-            url = urlsplit(route.request.url)
-            if url.hostname == '127.0.0.1' and url.path == '/api/state':
-                return answer(route, dict(accounts=[account(uid, 'workbuddy') for uid in ('fixture-workbuddy', 'second')]))
-            if url.hostname == '127.0.0.1' and url.path == '/api/workbench':
-                pending = [dict(provider_id='workbuddy', task_key='checkin', account_id='fixture-workbuddy')]
-                return answer(route, dict(schedules=self.plans, runs=[], pending_actions=pending, pending_unidentified_count=0))
-            return super().route(route)
-    f = ScopeFixture(browser, base)
-    try:
-        f.page.goto(base+'/#tasks')
-        row = f.page.locator('[data-plan-row=fixture-plan-checkin]')
-        assert '等官方回执' in row.inner_text()
-        other = f.page.locator('[data-plan-row=fixture-plan-balance]').element_handle()
-        for uid in ('second', 'fixture-workbuddy'):
-            row.locator('[data-action=edit-plan-time]').click()
-            for name in ('fixture-workbuddy', 'second'):
-                f.page.locator(f'[name=plan-account][value="{name}"]').set_checked(name == uid)
-            f.hold('/api/workbench/schedule', 'POST')
-            f.page.locator('#plan-save').click()
-            saved = f.wait_held('/api/workbench/schedule', 'POST').request.post_data_json
-            assert saved['account_ids'] == [uid]
-            f.plans[0].update(saved)
-            f.release('/api/workbench/schedule', {'ok': True, 'schedule': f.plans[0]}, 'POST')
-            f.page.wait_for_function("!document.querySelector('#dialog').open")
-            assert ('等官方回执' in row.inner_text()) == (uid == 'fixture-workbuddy'), 'pending marker retained previous scope'
-            assert other.evaluate('node => node.isConnected'), 'unrelated row was remounted'
         assert not f.run_bodies
     finally:
         f.close()
@@ -1604,8 +1570,7 @@ def main():
                 ('plan_save_failure_preserves_visible_scope_draft', lambda: plan_accounts_visible_and_saved(browser, base, output, failed=True)),
                 ('plan_history_separates_partial_scope', lambda: plan_history_respects_scope(browser, base, output)),
                 ('migration_pause_visible', lambda: migration_pause_visible(browser, base)),
-                ('plan_pending_follows_saved_scope', lambda: plan_pending_follows_saved_scope(browser, base)),
-                *[('body_limit_'+case, lambda case=case: body_limit_setting(browser, base, case))
+                        *[('body_limit_'+case, lambda case=case: body_limit_setting(browser, base, case))
                   for case in ('success', 'environment', 'late', 'failure', 'mismatch')],
                 ('old_step_success_cannot_unlock_new_login', lambda: stale_connection_step(browser, base, False)),
                 ('old_step_failure_cannot_pollute_new_login', lambda: stale_connection_step(browser, base, True)),

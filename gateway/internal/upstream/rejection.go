@@ -28,6 +28,12 @@ import (
 // 实测边界就是模型窗口本身（llm_utils_chat 上约 1M token）。
 const PromptTooLongCode = 4022
 
+// StreamRateLimitCode 是 Trae llm_utils_chat 在流内返回的真限流码
+// （"We're sorry, your requests have exceeded the rate limit. Please wait and
+// try again later."）。与 3004（工具交互轮次/请求规模）不同，4011 与请求体
+// 无关，换一个健康账号重试有意义，账号本身没有坏。
+const StreamRateLimitCode = 4011
+
 // UpstreamRejection 是上游对本次请求的确定性拒绝。
 type UpstreamRejection struct {
 	// Code 上游业务码；0 表示上游只给了文案没给码。
@@ -35,6 +41,10 @@ type UpstreamRejection struct {
 	// Message 上游原文。
 	Message string
 }
+
+// IsRateLimit reports a transient upstream rate limit that may succeed on a
+// different account or after the upstream recovers.
+func (r *UpstreamRejection) IsRateLimit() bool { return r != nil && r.Code == StreamRateLimitCode }
 
 // Detail 返回面向客户端的说明（保留上游原文，必要时补充可操作的解释）。
 func (r *UpstreamRejection) Detail() string {

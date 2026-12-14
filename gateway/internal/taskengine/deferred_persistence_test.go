@@ -32,8 +32,8 @@ func TestDeferredRestartCannotRediscoverANewBusinessPeriod(t *testing.T) {
 	for {
 		runs := e.Runs()
 		if len(runs) == 1 && runs[0].FinishedAt != nil {
-			if runs[0].ExpectedPeriodKey != "previous-day" || runs[0].Status != StatusSkipped || a.calls != 0 {
-				t.Fatalf("restart changed recovery period or wrote new-day action: %+v claims=%d", runs[0], a.calls)
+			if runs[0].ExpectedPeriodKey != "previous-day" || runs[0].Status != StatusFailed || runs[0].ErrorCode != "interrupted_restart" || a.calls != 0 {
+				t.Fatalf("restart changed the reserved period or wrote a new-day action: %+v claims=%d", runs[0], a.calls)
 			}
 			return
 		}

@@ -64,7 +64,7 @@ func TestAllLifecyclePreflightNoOpsHaveNoMutationReceiptOrPermanentLock(t *testi
 				t.Fatal(err)
 			}
 			for _, task := range catalog.Tasks {
-				if task.PendingVerification || task.AcceptedStage != "" {
+				if task.AcceptedStage != "" {
 					t.Fatal("no-op created persistent receipt/lock")
 				}
 			}

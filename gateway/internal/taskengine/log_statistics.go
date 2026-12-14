@@ -10,24 +10,20 @@ import (
 // Verified means this operation was confirmed; it is not a promise that a
 // larger upstream workflow or reward has completed.
 type TaskLogStatistics struct {
-	Accounts  int `json:"accounts"`
-	Verified  int `json:"verified"`
-	Failed    int `json:"failed"`
-	Manual    int `json:"manual"`
-	Uncertain int `json:"uncertain"`
-	// UncertainAccounts 是结果未知的账号 ID（按首次出现顺序去重）。
-	// 日志要能直接回答「是哪个号」，而不是只给一个计数。
-	UncertainAccounts []string           `json:"uncertain_accounts,omitempty"`
-	Skipped           int                `json:"skipped"`
-	Canceled          int                `json:"canceled"`
-	Running           int                `json:"running"`
-	Waiting           int                `json:"waiting"`
-	Paused            int                `json:"migration_paused,omitempty"`
-	NoRecords         int                `json:"no_records"`
-	Unclassified      int                `json:"unclassified"`
-	ScopeKnown        bool               `json:"scope_known"`
-	RejectedAccounts  int                `json:"rejected_accounts"`
-	UpstreamCodes     []TaskLogCodeCount `json:"upstream_codes"`
+	Accounts         int                `json:"accounts"`
+	Verified         int                `json:"verified"`
+	Failed           int                `json:"failed"`
+	Manual           int                `json:"manual"`
+	Skipped          int                `json:"skipped"`
+	Canceled         int                `json:"canceled"`
+	Running          int                `json:"running"`
+	Waiting          int                `json:"waiting"`
+	Paused           int                `json:"migration_paused,omitempty"`
+	NoRecords        int                `json:"no_records"`
+	Unclassified     int                `json:"unclassified"`
+	ScopeKnown       bool               `json:"scope_known"`
+	RejectedAccounts int                `json:"rejected_accounts"`
+	UpstreamCodes    []TaskLogCodeCount `json:"upstream_codes"`
 }
 
 type TaskLogCodeCount struct {
@@ -48,7 +44,6 @@ const (
 	logCanceled
 	logManual
 	logFailed
-	logUncertain
 )
 
 func logResultKind(status Status) logAccountKind {
@@ -59,8 +54,6 @@ func logResultKind(status Status) logAccountKind {
 		return logFailed
 	case StatusManual:
 		return logManual
-	case StatusUncertain:
-		return logUncertain
 	case StatusSkipped:
 		return logSkipped
 	case StatusCanceled:
@@ -172,9 +165,6 @@ func taskLogStatisticsWithPending(r Run, pending map[string]logAccountKind) Task
 			stats.Failed++
 		case logManual:
 			stats.Manual++
-		case logUncertain:
-			stats.Uncertain++
-			stats.UncertainAccounts = append(stats.UncertainAccounts, accountID)
 		case logSkipped:
 			stats.Skipped++
 		case logCanceled:
@@ -232,14 +222,10 @@ func (s TaskLogStatistics) lines() []string {
 	//                 因为目标状态已经达成，不必也不该再提交一次）
 	//   - Failed    = 失败
 	//   - Manual    = 需要人工（官方明确要求人去完成）
-	//   - Uncertain = 结果未知（提交后没拿到确定回执，不能当成成功或失败）
 	//   - Skipped   = 本次不需要执行（条件不满足，非失败也非成功）
 	line := fmt.Sprintf("本轮统计：%s %d｜成功 %d｜失败 %d", scope, s.Accounts, s.Verified, s.Failed)
 	if s.Manual > 0 {
 		line += fmt.Sprintf("｜需要人工 %d", s.Manual)
-	}
-	if s.Uncertain > 0 {
-		line += fmt.Sprintf("｜结果未知 %d", s.Uncertain)
 	}
 	if s.Skipped > 0 {
 		line += fmt.Sprintf("｜无需执行 %d", s.Skipped)
@@ -266,13 +252,6 @@ func (s TaskLogStatistics) lines() []string {
 			reason += "（" + strings.Join(details, "、") + "）"
 		}
 		lines = append(lines, reason)
-	}
-	if s.Uncertain > 0 {
-		// 2026-12-10：原来只有一句抽象的「结果未知表示提交后没有拿到确定的官方回执」，
-		// 用户看完仍然不知道「是哪个号」。现在把账号点名列出来，并把下一步说清楚。
-		line := "以下账号的提交没有拿到官方确定回执，需要你打开官方 App 核对一次：" + strings.Join(s.UncertainAccounts, "、")
-		lines = append(lines, line)
-		lines = append(lines, "核对方法：看官方页面今天是否已完成。已完成就不用再跑；没完成可以手动再运行一次这个任务（引擎不会自动重试，避免重复提交）。")
 	}
 	if s.Unclassified > 0 {
 		lines = append(lines, "部分记录缺少逐项最终结果，未从步骤成功或日志文字反推账号成功。")
@@ -307,7 +286,7 @@ func taskLogPendingAccounts(r Run, work runWork, key string) map[string]logAccou
 				continue
 			}
 			kind := logWaiting
-			if i == work.SequenceAccount || work.SequenceHolds[account].Tasks != nil {
+			if i == work.SequenceAccount {
 				kind = logRunning
 			}
 			mark(account, kind)

@@ -288,47 +288,6 @@ func TestWildcardContinuesModulesButPersistsPartialFailure(t *testing.T) {
 	}
 }
 
-func TestGrowthAcceptUnknownSurvivesRestartWithoutReplay(t *testing.T) {
-	a, f, _ := setupModules(t)
-	f.mu.Lock()
-	f.notAccepted = true
-	f.rejectAccept = true
-	f.mu.Unlock()
-	path := filepath.Join(t.TempDir(), "tasks.json")
-	open := func() *taskengine.Engine {
-		e, err := taskengine.Open(taskengine.Options{Path: path, PollMin: time.Millisecond, PollMax: 2 * time.Millisecond})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = e.Register("workbuddy", a); err != nil {
-			t.Fatal(err)
-		}
-		return e
-	}
-	submit := func(e *taskengine.Engine) taskengine.Run {
-		r, err := e.Submit(taskengine.Request{ProviderID: "workbuddy", TaskKey: "growth/accept/synthetic-reward", AccountIDs: []string{"cn-fixture"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waitModuleRun(t, e, r.ID)
-	}
-	e := open()
-	if run := submit(e); run.Status != taskengine.StatusUncertain {
-		t.Fatalf("lost accept response reported %s", run.Status)
-	}
-	e.Close()
-	e = open()
-	defer e.Close()
-	if run := submit(e); run.Status != taskengine.StatusUncertain {
-		t.Fatalf("restart cleared accept unknown %s", run.Status)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.counts["/activity/growth/tasks/accept"] != 1 {
-		t.Fatalf("accept replayed after restart: %d", f.counts["/activity/growth/tasks/accept"])
-	}
-}
-
 func TestGrowthAcceptStartsTrackingButDoesNotClaimUnfinishedWork(t *testing.T) {
 	a, f, _ := setupModules(t)
 	f.mu.Lock()
@@ -420,7 +379,7 @@ func TestGrowthClaimReceiptMissingKeepsUnknownAndDoesNotRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := waitModuleRun(t, e, r.ID)
-	if run.Status != taskengine.StatusUncertain {
+	if run.Status != taskengine.StatusFailed {
 		t.Fatalf("missing receipt reported %s", run.Status)
 	}
 	if f.counts["/activity/growth/tasks/synthetic-reward/claim"] != 1 {

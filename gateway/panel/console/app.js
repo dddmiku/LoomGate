@@ -50,10 +50,10 @@
     return legacy[key]||key;
   }
   const routes = {overview:['','工作台','先处理需要关注的事项。'], providers:['CONNECTIONS','服务接入','按服务查看已接入账号与真实可用能力。'], accounts:['IDENTITIES','账号','集中查看启用状态、积分与最近模型活动。'], credits:['CREDITS','积分详情','按到期紧迫度查看余额，找出即将作废的积分。'], tasks:['AUTOMATION','任务','按分区查看任务、定时与运行状态。'], runs:['ACTIVITY','执行记录','查看每次派发、执行与服务端复核的结果。'], usage:['OBSERVABILITY','用量','查看网关累计请求与上游报告的用量。'], logs:['REQUEST HISTORY','请求记录','按请求查看模型、状态和耗时，不展示消息内容。'], keys:['API KEYS','API 密钥','用于调用模型接口的密钥；与面板登录账号无关。'], migration:['MIGRATION','迁移','只读核对迁移标记与工具状态；导入需离线确认。'], settings:['PREFERENCES','工作区设置','管理显示偏好、会话与迁移准备。']};
-  const labels = {ready:'目录已同步',stale:'旧缓存',unavailable:'暂不可用',disabled:'已停用',queued:'等待执行',running:'执行中',migration_paused:'迁移暂停',succeeded:'已核验完成',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过',manual_action:'需要人工',discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
+  const labels = {ready:'目录已同步',stale:'旧缓存',unavailable:'暂不可用',disabled:'已停用',queued:'等待执行',running:'执行中',migration_paused:'迁移暂停',succeeded:'已核验完成',failed:'失败',canceled:'已取消',skipped:'已跳过',manual_action:'需要人工',discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
   const errorLabels = {login_required:'登录已失效，请在对应服务重新登录。',doubao_no_account:'尚未添加豆包账号，请导入 Cookie。',doubao_session_invalid:'豆包 Cookie 无效或已过期，请重新导入。',doubao_empty_answer:'上游返回了空回答，请重试。',access_token_expired:'访问令牌已过期，请重新导入 AutoClaw 凭证。',autoclaw_no_account:'尚未添加 AutoClaw 账号。',autoclaw_session_invalid:'AutoClaw 凭证无效，请重新导入。',autoclaw_empty_answer:'上游返回了空回答，请重试。',accounts_unavailable:'账号存储读取失败，请检查服务状态。',catalog_timeout:'目录读取超时，请稍后重试。',migration_timeout:'迁移预检超时：旧工作区可能过大或磁盘较慢，未写入任何文件；可改为在命令行离线执行预检。',catalog_failed:'目录读取失败，请稍后重试。',catalog_unavailable:'上游目录暂不可用。',account_not_found:'账号已不存在，请刷新账号列表。',schedule_not_saved:'计划未保存，请检查时间、时区和任务范围。',run_rejected:'执行请求未被接受，可能已有任务正在运行。',authentication_busy:'该服务还有一个登录窗口未结束，请先完成或取消它，再添加下一个账号。',authentication_request_invalid:'登录请求无效，请重新选择服务与登录方式。',authentication_not_found:'该登录流程已不存在，请重新发起。',authentication_storage_unavailable:'登录状态存储不可用，请检查服务状态。',operation_unconfirmed:'操作结果未确认，请核验官方界面后取消或重新接入。',account_save_failed:'账号保存失败，请检查服务状态。',provider_vault_unavailable:'账号库不可用，登录结果未能保存。',unauthorized:'管理会话已过期，请重新登录。'};
   Object.assign(errorLabels,{desktop_cleanup_uncertain:'客户端清理状态未确认，请检查官方客户端后再试。',desktop_ownership_lost:'本次连接的归属已变化，请重新连接官方客户端。',desktop_submission_uncertain:'请求可能已提交，请先核对官方服务状态，避免重复提交。',composer_not_empty:'官方客户端有未发送内容，请先保留或处理草稿。',desktop_model_unavailable:'当前账号的实时目录中没有此模型，请刷新目录。',desktop_native_tools_unsupported:'该请求需要官方任务运行时，但当前选择或任务上下文不匹配，未发送。',provider_output_budget_unsupported:'官方签名请求没有可兑现的输出 token 上限，本次未发送。',provider_system_instructions_unsupported:'官方签名构造器没有可验证的系统指令字段，本次未发送。'});
-  const badge = (value, text) => `<span class="badge ${['failed','unavailable','uncertain'].includes(value)?'bad':['stale','manual_action'].includes(value)?'warn':['disabled','skipped','canceled'].includes(value)?'neutral':''}" data-status="${esc(value)}">${esc(text || labels[value] || value)}</span>`;
+  const badge = (value, text) => `<span class="badge ${['failed','unavailable'].includes(value)?'bad':['stale','manual_action'].includes(value)?'warn':['disabled','skipped','canceled'].includes(value)?'neutral':''}" data-status="${esc(value)}">${esc(text || labels[value] || value)}</span>`;
   const button = (action, text, extra = '', cls = '') => `<button data-action="${action}" class="${cls}" ${extra}>${text}</button>`;
   const empty = (title, detail = '') => `<div class="empty"><span class="empty-icon" aria-hidden="true">◇</span><h3>${esc(title)}</h3><p>${esc(detail)}</p></div>`;
   const notice = (text, kind='') => `<div class="notice ${kind}" role="status">${esc(text)}</div>`;
@@ -368,32 +368,6 @@
       .map(([id, name]) => render(id, name, totals[id]));
     return rows.length ? `<div class="ov-realms">${rows.join('')}</div>` : '';
   }
-  function readPendingActions(work){
-    // Missing fields mean an older/incomplete server response, never zero and
-    // never a reason to count historical uncertain runs.
-    const complete=Array.isArray(work?.pending_actions)&&Number.isInteger(work?.pending_unidentified_count)&&work.pending_unidentified_count>=0;
-    state.pendingActions=complete?work.pending_actions:null;
-    state.pendingUnidentified=complete?work.pending_unidentified_count:null;
-  }
-  function pendingNotice(){
-    if(!state.pendingActions)return notice('待确认状态未读取，请刷新状态或检查服务版本。');
-    const groups=new Map();
-    for(const item of state.pendingActions){
-      const key=item.provider_id+'\u0000'+item.task_key;
-      if(!groups.has(key))groups.set(key,{provider:item.provider_id,key:item.task_key,name:item.task_name,items:[]});
-      groups.get(key).items.push(item);
-    }
-    state.pendingGroups=[...groups.values()];
-    const rows=state.pendingGroups.map((group,index)=>{
-      const accounts=new Set(group.items.map(item=>item.account_id));
-      const times=group.items.map(item=>item.uncertain_at).filter(value=>typeof value==='string'&&!value.startsWith('0001-')&&Number.isFinite(Date.parse(value))).sort((a,b)=>Date.parse(b)-Date.parse(a));
-      const name=group.name||taskLabel(group.provider,'',group.key);
-      const stages={discover:'发现',inspect:'检查',execute:'执行',claim:'领取',verify:'复核'};
-      return `<details data-pending-task="${esc(group.key)}"><summary><strong>${esc(name)}</strong> · ${accounts.size} 个账号待确认${group.items.length!==accounts.size?` · ${group.items.length} 笔`:''}<span class="small muted"> · ${esc(providerName(group.provider))} · ${times.length?'最近 '+esc(date(times[0])):'时间未记录'} · 查看详情</span></summary><div class="section-gap">${table(['账号标识','原任务周期','原阶段','待确认时间'],group.items.map(item=>[esc(item.account_id),esc(item.period_key||'周期未记录'),esc(stages[item.stage]||item.stage||'阶段未记录'),esc(item.uncertain_at&&!item.uncertain_at.startsWith('0001-')&&Number.isFinite(Date.parse(item.uncertain_at))?date(item.uncertain_at):'时间未记录')]))}<p class="small muted">请核对对应账号的官方状态。下方日志只显示此任务最近一轮执行，可能属于其他周期或账号。</p>${button('pending-log','查看最近一轮日志',`data-pending-index="${index}"`,'quiet compact')}</div></details>`;
-    });
-    if(state.pendingUnidentified)rows.push(`<p>${state.pendingUnidentified} 笔待确认记录缺少任务或账号信息；保留原状态，请核对本地任务状态记录。</p>`);
-    return rows.length?`<section class="notice warn" aria-label="当前待确认事项">${rows.join('')}</section>`:'';
-  }
   async function overview() {
     const generation=state.version;
     const [work, snap] = await Promise.allSettled([api('workbench'), api('state')]);
@@ -401,7 +375,6 @@
     const schedules = work.status === 'fulfilled' ? (work.value.schedules || []) : [];
     const rows = work.status === 'fulfilled' ? (work.value.runs || []) : [];
     state.runs = rows;
-    readPendingActions(work.status==='fulfilled'?work.value:null);
     let st = snap.status === 'fulfilled' ? snap.value : null;
     // 池数据缺失时不能显示成 0/0「全部可用」——那读起来像一切正常，实际是还不知道。
     const pool = st && st.pool ? st.pool : {};
@@ -443,7 +416,6 @@
            return `<div class="ov-realm"><span>${esc(name)}</span><b>${h === null ? '—' : h}${t === null ? '' : ` / ${t}`}</b></div>`;
          })}`;
     const notes = [];
-    notes.push(pendingNotice());
     if (st && st.pendingRestart) notes.push(notice('有账号变更尚未生效，重启网关后生效。', 'warn'));
     $('#view').innerHTML = heading(button('reload', '刷新状态', '', 'quiet')) +
       notes.join('') + `<div data-workspace-overview><div class="ov-metrics">${metrics}</div>` +
@@ -623,7 +595,6 @@
     }
     state.schedules=(work.schedules||[]).filter(s=>s.provider_id===state.taskProvider);
     state.runs=work.runs||[];
-    readPendingActions(work);
     state.taskAccounts=accounts.filter(a=>a.enabled);
     paintTaskList(workFailed);
   }
@@ -666,7 +637,7 @@
   // 不需要任何上游请求，因此永远有确定答案（要么有一条记录，要么明说没有）。
   // 状态词单独一套：labels 是给「目录/连接」用的（succeeded 读作「已核验完成」），
   // 放在执行记录里会被读成「核验了什么」，这里按运行语义重新措辞。
-  const runStatusText={queued:'排队中',running:'执行中',migration_paused:'迁移暂停',succeeded:'成功',failed:'失败',canceled:'已取消',uncertain:'已提交待确认',skipped:'已跳过'};
+  const runStatusText={queued:'排队中',running:'执行中',migration_paused:'迁移暂停',succeeded:'成功',failed:'失败',canceled:'已取消',skipped:'已跳过'};
   function planLastRunCell(plan){
     const run=planLatestRun(plan);
     const rows=state.runs||[],before=run?rows.slice(0,rows.indexOf(run)):rows;
@@ -674,16 +645,10 @@
     const render=(item,part=false)=>{
       const when=shortTime(item.finished_at||item.started_at);
       const text=runStatusText[item.status]||item.status||'未知';
-      const tone=item.status==='succeeded'?'ready':item.status==='failed'?'failed':item.status==='uncertain'?'stale':item.status==='running'?'ready':'neutral';
+      const tone=item.status==='succeeded'?'ready':item.status==='failed'?'failed':item.status==='running'?'ready':'neutral';
       return `<span ${part?'data-plan-partial-run':'data-plan-last-run'}="${esc(item.status||'')}">${part?'<p class="small muted">最近部分范围执行</p>':''}${badge(tone,text)}<p class="small muted">${esc(when)}</p></span>`;
     };
     return (run?render(run):`<span class="small muted">${partial?'尚无整范围执行':'尚未执行'}</span>`)+(partial?render(partial,true):'');
-  }
-  function planPendingText(plan){
-    const pending=(state.pendingActions||[]).some(item=>item.provider_id===plan.provider_id&&
-      (plan.task_sequence?.length?plan.task_sequence:[plan.task_key]).some(key=>planKeyMatches(key,item.task_key))&&
-      (!plan.account_ids?.length||plan.account_ids.includes(item.account_id)));
-    return pending?' · 已提交，等官方回执':'';
   }
   function paintTaskList(workFailed=false){
     const list=$('#task-list');
@@ -715,7 +680,7 @@
         const disabled=!plan.enabled;
         rows.push(`<tr data-plan-row="${esc(plan.id)}" data-task="${esc(plan.task_key)}" class="${disabled?'plan-paused':''}">
           <td class="log-expander" data-label=""><button type="button" data-action="task-log" data-plan-index="${idx}" aria-expanded="false" aria-label="展开最近执行日志">▸</button></td>
-          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span><span data-plan-pending>${planPendingText(plan)}</span></p></td>
+          <td data-label="任务"><strong>${esc(name)}</strong><p class="small muted"><span data-plan-frequency>${plan.weekdays?.length?'每周':plan.once_per_day?'每日':'按计划'}</span></p></td>
           <td data-label="上次执行" data-plan-history>${planLastRunCell(plan)}</td>
           <td data-label="定时" data-plan-timing><strong>${esc(scheduleText(plan))}</strong><p class="small muted">${esc(plan.timezone||'')}</p></td>
           <td data-label="状态"><button type="button" class="switch ${plan.enabled?'on':''}" role="switch" aria-checked="${plan.enabled?'true':'false'}" aria-label="${esc(name)}定时${plan.enabled?'已启用':'已暂停'}" data-action="toggle-schedule" data-index="${state.schedules.indexOf(plan)}" data-lock><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-text">${plan.enabled?'已启用':'已暂停'}</span></button></td>
@@ -726,7 +691,7 @@
     // 任务页只列任务与计划。执行历史在「执行记录」页；任务输出日志在每行的「日志」里。
     list.innerHTML=`<div class="task-table-wrap"><table class="task-table"><thead><tr><th></th><th>任务</th><th>上次执行</th><th>定时</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
   }
-  const taskErrors={provider_rejected:'官方服务拒绝了此操作',upstream_gateway_rejected:'上游网关入口拒绝访问',operation_unconfirmed:'操作结果未确认',account_identity_changed:'账号或绑定发生变化',authentication_required:'需要重新登录',task_expired:'任务标识已过期',operation_not_eligible:'当前尚不满足操作条件',provider_busy:'官方客户端正忙',upstream_failed:'上游操作未成功'};
+  const taskErrors={provider_rejected:'官方服务拒绝了此操作',upstream_gateway_rejected:'上游网关入口拒绝访问',operation_unconfirmed:'操作未确认，本次记为失败',account_identity_changed:'账号或绑定发生变化',authentication_required:'需要重新登录',task_expired:'任务标识已过期',operation_not_eligible:'当前尚不满足操作条件',provider_busy:'官方客户端正忙',upstream_failed:'上游操作未成功'};
   // 「日志」显示任务自己的输出（旧版行为）：最近一次运行的文本行，而不是
   // 结构化步骤表。每个任务把日志写在 data/task-logs/<key>.json，服务端读回
   // 最近一次执行的行；任务正在跑时继续刷新。
@@ -738,7 +703,7 @@
     // 与旧版一致：标题「任务日志 · <任务名>」，副标题只写「运行中…」或
     // 「最近一次 MM-DD HH:MM」；正文是一整块等宽、可滚动的文本。
     openDialog(`任务日志 · ${taskLabel(provider,'',key)}`,
-      `${planRow.pendingContext?'<p class="notice">这里显示此任务最近一轮日志，可能属于其他周期或账号；原待确认事项请返回首页详情核对。</p>':''}<div class="task-log-dialog"><div class="task-log-head"><span class="task-log-status" role="status" aria-live="polite"></span><button type="button" data-action="task-log-refresh" class="quiet compact" aria-label="刷新日志">刷新</button></div><pre class="task-log-output" id="task-log-body" role="log" tabindex="0">加载中…</pre></div>`);
+      `<div class="task-log-dialog"><div class="task-log-head"><span class="task-log-status" role="status" aria-live="polite"></span><button type="button" data-action="task-log-refresh" class="quiet compact" aria-label="刷新日志">刷新</button></div><pre class="task-log-output" id="task-log-body" role="log" tabindex="0">加载中…</pre></div>`);
     $('#dialog').dataset.taskLog='1';
     const generation=state.taskLogGeneration;
     let timer=null,lastSig='',running=false,requestSequence=0;
@@ -825,7 +790,6 @@
         <div><dt>开始时间</dt><dd>${esc(date(r.started_at))}</dd></div>
         <div><dt>执行标识</dt><dd><code>${esc(r.id)}</code></dd></div>
       </dl>
-      ${r.status==='uncertain'?notice('上游操作结果尚未确认，请先核验服务端状态，不要重复执行。','warn'):''}
       ${runDiscoveryIssues(r.discovery_issues)}
       <h3 class="section-gap">执行步骤</h3>
       ${steps.length?(()=>{const columns=runStepColumns(steps),withTask=columns.length===4;return table(columns,steps.map(s=>runStepCells(s,withTask)));})():empty('尚无执行步骤','任务可能仍在等待派发。')}
@@ -885,7 +849,6 @@
     const saved=(data.schedules||[]).find(item=>item.id===schedule.id);
     if(!saved||JSON.stringify(cleanSchedule(saved))!==JSON.stringify(cleanSchedule(schedule)))throw new APIError('request_failed',502);
     if(generation===state.version&&state.taskProvider===saved.provider_id&&$('#task-list')){
-      readPendingActions(data);
       if(Array.isArray(data.runs))state.runs=data.runs;
     }
     return saved;
@@ -899,8 +862,6 @@
     if(timing){$('strong',timing).textContent=scheduleText(schedule);$('p',timing).textContent=schedule.timezone||'';}
     const frequency=row.querySelector('[data-plan-frequency]');
     if(frequency)frequency.textContent=schedule.weekdays?.length?'每周':schedule.once_per_day?'每日':'按计划';
-    const pending=row.querySelector('[data-plan-pending]');
-    if(pending)pending.textContent=planPendingText(schedule);
     const history=row.querySelector('[data-plan-history]');
     if(history)history.innerHTML=planLastRunCell(schedule);
     const toggle=row.querySelector('[data-action="toggle-schedule"]');
@@ -2166,11 +2127,6 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     if(name==='model-refresh'){toast('模型目录页已移除；密钥编辑里的模型选择器仍会读取实时目录。');return;}
     if(name==='connection-help'){openDialog('账号接入状态',notice('账号状态来自真实后端。WorkBuddy 支持扫码/短信登录与重新连接；AutoClaw 是纯 HTTP 模型调用，只需导入一次凭证即可，不创建任何会话、不依赖客户端。只有在服务确认需要人工操作时才会发起对应流程。','')+'<p class="muted">登录流程需要真实扫码或验证码时，界面会显示明确步骤；不会在后台静默重试已成功的操作。</p>');return;}
     if(name==='open-runs'){location.hash='tasks';return;}
-    if(name==='pending-log'){
-      const group=state.pendingGroups?.[Number(element.dataset.pendingIndex)];
-      if(group)await openPlanLog({plan:{provider_id:group.provider,task_key:group.key},pendingContext:true});
-      return;
-    }
     if(name==='task-log'){await openPlanLog(state.planRows?.[Number(element.dataset.planIndex)]);return;}
     if(name==='run-plan'){
       const row=state.planRows?.[Number(element.dataset.planIndex)];
@@ -2186,7 +2142,7 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     if(name==='review-submission'){openDialog('核对未确认的提交',`<form id="review-form" class="form"><p>请先检查任务日志和官方服务状态。解除保护不会重试或取消原请求。</p><label class="check"><input type="checkbox" required>我已核对上次提交，确认不会重复执行已有操作</label><div class="actions">${button('close','返回')}<button type="submit">解除提交保护</button></div></form>`);$('#review-form').onsubmit=e=>{e.preventDefault();sessionStorage.removeItem('loomgate.unconfirmedRun');closeDialog();paintTaskGuard();};return;}
     if(name==='toggle-schedule'){await toggleSchedule(index,element);return;}
     if(name==='cancel-run'){const r=state.runs[index];await mutate('cancel-'+r.id,'workbench/cancel',{id:r.id},async data=>{toast(data.cancel_requested?'已发送取消请求，等待服务端确认。':'任务已结束或无法取消，请查看最新状态。');await reload();});return;}
-    if(name==='run-detail'){const r=state.runs[index];openDialog('执行详情',`<h3>${esc(taskLabel(r.provider_id,'',r.task_key))}</h3><p class="muted">${esc(providerName(r.provider_id))} · ${esc(r.account_ids?.join('、')||'全部已启用账号')}</p><p class="small muted"><code>${esc(r.id)}</code></p><div class="section-gap">${badge(r.status)}</div>${r.status==='uncertain'?notice('上游操作结果尚未确认，请先核验服务端状态，不要重复执行。','warn'):''}${runDiscoveryIssues(r.discovery_issues)}<div class="section-gap">${r.steps?.length?(()=>{const columns=runStepColumns(r.steps),withTask=columns.length===4;return table(columns,r.steps.map(s=>runStepCells(s,withTask)));})():empty('尚无执行步骤','任务可能仍在等待派发。')}</div>`);return;}
+    if(name==='run-detail'){const r=state.runs[index];openDialog('执行详情',`<h3>${esc(taskLabel(r.provider_id,'',r.task_key))}</h3><p class="muted">${esc(providerName(r.provider_id))} · ${esc(r.account_ids?.join('、')||'全部已启用账号')}</p><p class="small muted"><code>${esc(r.id)}</code></p><div class="section-gap">${badge(r.status)}</div>${runDiscoveryIssues(r.discovery_issues)}<div class="section-gap">${r.steps?.length?(()=>{const columns=runStepColumns(r.steps),withTask=columns.length===4;return table(columns,r.steps.map(s=>runStepCells(s,withTask)));})():empty('尚无执行步骤','任务可能仍在等待派发。')}</div>`);return;}
     if(name==='copy-endpoint'){const value=element.dataset.value||'';try{await navigator.clipboard.writeText(value);toast('接入地址已复制。');}catch{const box=document.getElementById('endpoint-base');if(box){const range=document.createRange();range.selectNodeContents(box);const sel=window.getSelection();sel.removeAllRanges();sel.addRange(range);}toast('已选中地址，请按 Ctrl+C 复制。');}return;}
     if(name==='logs-prev' || name==='logs-next'){state.logOffset=Math.max(0,(state.logOffset || 0)+(name==='logs-next'?30:-30));await reload();return;}
     if(name==='request-expand'){toggleRequestRow(index);return;}

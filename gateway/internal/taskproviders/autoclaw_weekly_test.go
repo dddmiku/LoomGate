@@ -117,36 +117,6 @@ func TestAutoClawWeeklyEngineDeduplicatesAcrossRestartAndNewWeek(t *testing.T) {
 		t.Fatalf("next week not dispatched: %d", f.posts)
 	}
 }
-func TestAutoClawWeeklyUnknownNeverReplaysOrClaimsSuccess(t *testing.T) {
-	for _, missing := range []bool{false, true} {
-		t.Run(map[bool]string{true: "accepted_without_award", false: "transport_unknown"}[missing], func(t *testing.T) {
-			a, f := weeklyFixture(t)
-			f.unknown = !missing
-			f.noAward = missing
-			e, err := taskengine.Open(taskengine.Options{Path: filepath.Join(t.TempDir(), "tasks.json"), Timeout: 80 * time.Millisecond, PollMin: time.Millisecond, PollMax: 10 * time.Millisecond})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer e.Close()
-			e.Register("autoclaw", a)
-			for i := 0; i < 2; i++ {
-				r, err := e.Submit(taskengine.Request{ProviderID: "autoclaw", TaskKey: AutoClawWeeklyKey})
-				if err != nil {
-					t.Fatal(err)
-				}
-				done := waitWeeklyRun(t, e, r.ID)
-				if done.Status != taskengine.StatusUncertain {
-					t.Fatalf("claimed complete without ledger: %s", done.Status)
-				}
-			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.posts != 1 {
-				t.Fatalf("unknown replay %d", f.posts)
-			}
-		})
-	}
-}
 func TestAutoClawWeeklyDiscoveryIsLocalAndAccountScoped(t *testing.T) {
 	a, f := weeklyFixture(t)
 	rows, err := a.Discover(t.Context(), taskengine.Scope{})

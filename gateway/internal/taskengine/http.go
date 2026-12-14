@@ -34,8 +34,7 @@ func (e *Engine) Handler() http.Handler {
 		return true
 	}
 	mux.HandleFunc("GET /workbench", func(w http.ResponseWriter, r *http.Request) {
-		pending := e.PendingActions()
-		respond(w, 200, map[string]any{"providers": e.Providers(), "schedules": e.Schedules(), "runs": e.Runs(), "pending_actions": pending.Items, "pending_unidentified_count": pending.UnidentifiedCount})
+		respond(w, 200, map[string]any{"providers": e.Providers(), "schedules": e.Schedules(), "runs": e.Runs()})
 	})
 	mux.HandleFunc("GET /workbench/task/log", func(w http.ResponseWriter, r *http.Request) {
 		key := r.URL.Query().Get("key")

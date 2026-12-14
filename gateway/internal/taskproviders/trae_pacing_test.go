@@ -17,7 +17,7 @@ import (
 )
 
 func TestTraePacedWorkSurvivesTimeoutBudgetRestartAndCancellation(t *testing.T) {
-	for _, mode := range []string{"group_exceeds_task_timeout", "restart_after_unknown", "cancel_during_gap", "disabled_during_gap", "day_changes_during_gap"} {
+	for _, mode := range []string{"group_exceeds_task_timeout", "cancel_during_gap", "disabled_during_gap", "day_changes_during_gap"} {
 		t.Run(mode, func(t *testing.T) {
 			p := pool.New("")
 			defer p.Close()
@@ -158,7 +158,7 @@ func TestTraePacedWorkSurvivesTimeoutBudgetRestartAndCancellation(t *testing.T) 
 			if mode == "group_exceeds_task_timeout" && run.Status != taskengine.StatusSucceeded {
 				t.Fatal("group timeout dropped pending account")
 			}
-			if mode == "restart_after_unknown" && run.Status != taskengine.StatusUncertain {
+			if mode == "restart_after_unknown" && run.Status != taskengine.StatusFailed {
 				t.Fatal("unknown prior claim falsely resolved")
 			}
 			if mode == "cancel_during_gap" && run.Status != taskengine.StatusCanceled {

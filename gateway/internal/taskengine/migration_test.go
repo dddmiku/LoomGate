@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -50,9 +51,6 @@ func (a *migrationAdapter) Inspect(ctx context.Context, task Task) (Observation,
 	if err := a.request(ctx, "GET", "/inspect"); err != nil {
 		return Observation{}, err
 	}
-	if task.PendingVerification {
-		return Observation{Phase: "blocked"}, nil
-	}
 	return Observation{Phase: "ready"}, nil
 }
 func (a *migrationAdapter) Execute(ctx context.Context, task Task) (Observation, error) {
@@ -85,12 +83,6 @@ func migrationState() persisted {
 		run := Run{ID: id, ProviderID: "synthetic", TaskKey: "reward", AccountIDs: []string{task.AccountID}, Status: StatusRunning, StartedAt: now}
 		work := runWork{Tasks: []Task{task}, Status: StatusSkipped}
 		if id == "unknown" {
-			task.actionAttempt, task.actionStage = randomID(), StageExecute
-			task.PendingVerification, task.AcceptedStage = true, StageExecute
-			key := taskKey(task)
-			receipt := actionReceipt{Attempt: task.actionAttempt, Stage: StageExecute, Binding: actionBinding(task, StageExecute)}
-			s.Uncertain[key], s.PendingTasks[key], s.Receipts[key], s.Attempts[key] = StageExecute, task, receipt, receipt
-			s.UncertainAt = map[string]time.Time{key: now}
 			work.CancelRequested = true
 		}
 		if id == "sequence" {
@@ -364,8 +356,8 @@ func TestOfflineMigrationExplicitPlanAndRequestDoNotReleaseCopiedWork(t *testing
 	e.mu.Lock()
 	snapshot = cloneState(e.state)
 	e.mu.Unlock()
-	if len(snapshot.OfflineMigrationPause.Runs) != 2 || !reflect.DeepEqual(snapshot.Work["unknown"], before.Work["unknown"]) || !reflect.DeepEqual(snapshot.Work["sequence"], before.Work["sequence"]) || !reflect.DeepEqual(snapshot.Receipts, before.Receipts) {
-		t.Fatal("selected resume released another checkpoint or receipt")
+	if len(snapshot.OfflineMigrationPause.Runs) != 2 || !reflect.DeepEqual(snapshot.Work["unknown"], before.Work["unknown"]) || !reflect.DeepEqual(snapshot.Work["sequence"], before.Work["sequence"]) {
+		t.Fatal("selected resume released another checkpoint")
 	}
 }
 
@@ -414,8 +406,11 @@ func TestOfflineMigrationEmptyPauseDoesNotRefreezeNewWork(t *testing.T) {
 	}
 	closeRollbackEngine(t, e)
 	recovered := readMigrationJSON(t, path)
-	if migrationRunPaused(recovered, "later-work") || recovered.Runs[0].Status != StatusQueued {
-		t.Fatal("reopen froze newly accepted work or failed to persist normal recovery")
+	if migrationRunPaused(recovered, "later-work") || recovered.Runs[0].Status != StatusFailed || len(recovered.Work) != 0 {
+		t.Fatal("reopen froze newly accepted work or left it waiting for recovery")
+	}
+	if recovered.Work == nil {
+		recovered.Work = map[string]runWork{}
 	}
 	recovered.Work["later-work"] = runWork{Tasks: []Task{task}, Status: StatusSkipped, CancelRequested: true}
 	recovered.Runs[0].Status = StatusRunning
@@ -428,8 +423,8 @@ func TestOfflineMigrationEmptyPauseDoesNotRefreezeNewWork(t *testing.T) {
 	}
 	closeRollbackEngine(t, e)
 	recovered = readMigrationJSON(t, path)
-	if recovered.Runs[0].Status != StatusCanceled || recovered.Runs[0].FinishedAt == nil || len(recovered.Work) != 0 {
-		t.Fatal("migration mode suppressed durable cancellation recovery of new work")
+	if recovered.Runs[0].Status != StatusFailed || recovered.Runs[0].FinishedAt == nil || len(recovered.Work) != 0 {
+		t.Fatal("interrupted new work was not settled as failed without leaving a resume gate")
 	}
 }
 
@@ -550,7 +545,7 @@ func TestOfflineMigrationPythonCopyHasNoProviderRequests(t *testing.T) {
 		t.Fatal("explicit plan save produced invalid JSON")
 	}
 	committed := readMigrationJSON(t, path)
-	if !reflect.DeepEqual(before.Work, committed.Work) || !reflect.DeepEqual(before.Uncertain, committed.Uncertain) || !reflect.DeepEqual(before.PendingTasks, committed.PendingTasks) || !reflect.DeepEqual(before.Attempts, committed.Attempts) || !reflect.DeepEqual(before.Completed, committed.Completed) {
+	if !reflect.DeepEqual(before.Work, committed.Work) || !reflect.DeepEqual(before.Completed, committed.Completed) {
 		t.Fatal("explicit plan save changed copied business evidence")
 	}
 	t.Log("initial/repeated boot preserved every original JSON field; explicit plan save retained frozen business evidence; provider requests=0")
@@ -574,5 +569,56 @@ func assertMigrationRawPreserved(t *testing.T, before, after []byte) {
 	}
 	if !reflect.DeepEqual(left, right) {
 		t.Fatal("migration boot changed original JSON beyond its control snapshot")
+	}
+}
+
+func rollbackRun(t *testing.T, e *Engine, req Request) Run {
+	t.Helper()
+	type result struct {
+		run Run
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		r, err := e.Submit(req)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		until := time.Now().Add(3 * time.Second)
+		for time.Now().Before(until) {
+			for _, run := range e.Runs() {
+				if run.ID == r.ID && run.FinishedAt != nil {
+					done <- result{run: run}
+					return
+				}
+			}
+			time.Sleep(time.Millisecond)
+		}
+		done <- result{err: errors.New("run did not finish")}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		return got.run
+	case <-time.After(4 * time.Second):
+		t.Fatal("Submit/Runs lost liveness")
+	}
+	return Run{}
+}
+
+func closeRollbackEngine(t *testing.T, e *Engine) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- e.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("Close lost liveness")
 	}
 }

@@ -2500,11 +2500,29 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 重试三次必然全败，只会把确定性拒绝伪装成偶发故障后报 502。
 				// 如实回报上游原文，让调用方看到真正的原因。
 				if rejection := upstream.StreamUpstreamRejection(streamErr); rejection != nil {
+					if rejection.IsRateLimit() && !deliveredContent(w) && readRotate < maxReadRotations {
+						readRotate++
+						log.Printf("WARN: [服务] 上游流内限流（code=%d）—— 换号重试（第 %d/%d 次）uid=%s 模型=%s",
+							rejection.Code, readRotate, maxReadRotations, logfmt.UID8(acct.UID), bareModel)
+						h.cfg.Pool.NoteTransientError(acct.UID)
+						fail(acct.UID)
+						_ = rc.Close()
+						resetForRetry(w)
+						continue
+					}
 					st.status = http.StatusBadRequest
-					log.Printf("WARN: [服务] 上游拒绝本次请求（不可重试，账号不冷却）uid=%s 模型=%s code=%d 原文=%s",
-						logfmt.UID8(acct.UID), bareModel, rejection.Code, logfmt.Truncate(rejection.Message, 200))
+					code := "upstream_rejected_request"
+					if rejection.IsRateLimit() {
+						st.status = http.StatusTooManyRequests
+						code = "upstream_rate_limited"
+						log.Printf("WARN: [服务] 上游流内限流（code=%d），换号重试次数已用尽 uid=%s 模型=%s 原文=%s",
+							rejection.Code, logfmt.UID8(acct.UID), bareModel, logfmt.Truncate(rejection.Message, 200))
+					} else {
+						log.Printf("WARN: [服务] 上游拒绝本次请求（不可重试，账号不冷却）uid=%s 模型=%s code=%d 原文=%s",
+							logfmt.UID8(acct.UID), bareModel, rejection.Code, logfmt.Truncate(rejection.Message, 200))
+					}
 					releaseHeld()
-					writeOpenAIError(w, st.status, "upstream_rejected_request", upstream.RedactUpstreamDetail(rejection.Detail()))
+					writeOpenAIError(w, st.status, code, upstream.RedactUpstreamDetail(rejection.Detail()))
 					return
 				}
 				st.status = http.StatusBadGateway

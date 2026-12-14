@@ -188,7 +188,7 @@ func TestOutputCannotConfirmAnUnknownMutation(t *testing.T) {
 	registerBehavior(t, e, "fake", a)
 	r := awaitBehaviorRun(t, e, submitBehavior(t, e, taskengine.Request{ProviderID: "fake"}).ID)
 	log, _ := e.TaskLog("lottery")
-	if r.Status != taskengine.StatusUncertain || !strings.Contains(strings.Join(log.Lines, "\n"), "已提交抽奖，领取结果仍待核验。") {
+	if r.Status != taskengine.StatusFailed || !strings.Contains(strings.Join(log.Lines, "\n"), "已提交抽奖，领取结果仍待核验。") {
 		t.Fatal("progress output was lost or confused with action completion evidence")
 	}
 }

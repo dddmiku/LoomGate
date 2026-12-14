@@ -2,9 +2,7 @@ package taskengine_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -174,82 +172,7 @@ func TestOrderedTaskSequenceRunsDiscoveredFamiliesInDeclaredOrder(t *testing.T) 
 	}
 }
 
-func TestOrderedTaskSequenceUnknownStopsAndReadbackResumesWithoutReplay(t *testing.T) {
-	f := newOrderedFixture()
-	f.failKey, f.failMode = "growth/live", "unknown"
-	path := filepath.Join(t.TempDir(), "sequence.json")
-	e := openOrdered(t, path, f)
-	sequence := []string{"travel/", "growth/", "makeup", "redeem/"}
-	run := submitOrdered(t, e, sequence)
-	wantFirst := []string{"account-a:travel/arrive:execute", "account-a:growth/accept/live:execute", "account-a:growth/live:claim"}
-	if got := f.events(); run.Status != taskengine.StatusUncertain || !reflect.DeepEqual(got, wantFirst) {
-		t.Fatalf("unknown did not hold dependency chain: %s %v", run.Status, got)
-	}
-	_ = e.Close()
-	e = openOrdered(t, path, f)
-	// Reopening alone must not restart the terminal unknown run.
-	for _, row := range e.Runs() {
-		if row.ID == run.ID && row.FinishedAt == nil {
-			t.Fatal("unknown was automatically redispatched")
-		}
-	}
-	resumed, err := e.Submit(orderedRequest(sequence, "account-a"))
-	if err != nil || resumed.ID != run.ID {
-		t.Fatalf("pending cursor not resumed: %v", err)
-	}
-	if current := awaitBehaviorRun(t, e, resumed.ID); current.Status != taskengine.StatusUncertain {
-		t.Fatalf("unproven action became %s", current.Status)
-	}
-	if !reflect.DeepEqual(f.events(), wantFirst) {
-		t.Fatal("unknown was replayed before proof")
-	}
-	_ = e.Close()
-	f.mu.Lock()
-	f.completed["account-a:growth/live"] = true
-	f.mu.Unlock()
-	e = openOrdered(t, path, f)
-	resumed, err = e.Submit(orderedRequest(sequence, "account-a"))
-	if err != nil || resumed.ID != run.ID {
-		t.Fatalf("proven cursor not resumed: %v", err)
-	}
-	final := awaitBehaviorRun(t, e, resumed.ID)
-	want := append(append([]string{}, wantFirst...), "account-a:makeup:execute", "account-a:redeem/monthly:execute")
-	if got := f.events(); final.Status != taskengine.StatusSucceeded || !reflect.DeepEqual(got, want) {
-		t.Fatalf("proof did not resume exactly once: %s %v", final.Status, got)
-	}
-}
-
-func TestOrderedTaskSequenceRestartResumesAfterSavedStageCursor(t *testing.T) {
-	f := newOrderedFixture()
-	f.failKey, f.failMode = "makeup", "pause"
-	f.entered, f.cancelSeen, f.release = make(chan struct{}), make(chan struct{}), make(chan struct{})
-	path := filepath.Join(t.TempDir(), "sequence.json")
-	e := openOrdered(t, path, f)
-	r, err := e.Submit(orderedRequest([]string{"travel/", "growth/", "makeup", "redeem/"}, "account-a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitBehaviorSignal(t, f.entered)
-	closed := make(chan struct{})
-	go func() { _ = e.Close(); close(closed) }()
-	awaitBehaviorSignal(t, f.cancelSeen)
-	close(f.release)
-	awaitBehaviorSignal(t, closed)
-	f.mu.Lock()
-	f.failMode = ""
-	f.mu.Unlock()
-	e = openOrdered(t, path, f)
-	final := awaitBehaviorRun(t, e, r.ID)
-	if final.Status != taskengine.StatusSucceeded {
-		t.Fatalf("restarted pipeline ended %s: %s", final.Status, final.ErrorCode)
-	}
-	want := []string{"account-a:travel/arrive:execute", "account-a:growth/accept/live:execute", "account-a:growth/live:claim", "account-a:makeup:execute", "account-a:redeem/monthly:execute"}
-	if got := f.events(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("completed stage replayed across restart: %v", got)
-	}
-}
-
-func TestOrderedTaskSequenceUnknownIsAccountLocalAndReadonlyTailStillRuns(t *testing.T) {
+func TestOrderedTaskSequenceFailedAccountDoesNotBlockOtherAccountAndReadonlyTailStillRuns(t *testing.T) {
 	f := newOrderedFixture()
 	f.accounts = []string{"account-a", "account-b"}
 	f.failKey, f.failMode, f.failAccount = "growth/live", "unknown", "account-a"
@@ -265,8 +188,8 @@ func TestOrderedTaskSequenceUnknownIsAccountLocalAndReadonlyTailStillRuns(t *tes
 	first := awaitBehaviorRun(t, e, r.ID)
 	want := []string{"account-a:travel/arrive:execute", "account-a:growth/accept/live:execute", "account-a:growth/live:claim",
 		"account-b:travel/arrive:execute", "account-b:growth/accept/live:execute", "account-b:growth/live:claim", "account-b:makeup:execute"}
-	if first.Status != taskengine.StatusUncertain || !reflect.DeepEqual(f.events(), want) {
-		t.Fatalf("unknown blocked another account or ran dependent writes: status=%s actions=%v", first.Status, f.events())
+	if first.Status != taskengine.StatusFailed || !reflect.DeepEqual(f.events(), want) {
+		t.Fatalf("failed account blocked another account or ran dependent writes: status=%s actions=%v", first.Status, f.events())
 	}
 	f.mu.Lock()
 	hasRead := map[string]bool{}
@@ -275,29 +198,16 @@ func TestOrderedTaskSequenceUnknownIsAccountLocalAndReadonlyTailStillRuns(t *tes
 	}
 	f.mu.Unlock()
 	if !hasRead["account-a:resources"] || !hasRead["account-b:resources"] {
-		t.Fatal("read-only resource tail was lost after unknown")
+		t.Fatal("read-only resource tail was lost after a failed action")
 	}
-	_ = e.Close()
-	e = openOrdered(t, path, f)
-	resumed, err := e.Submit(req)
-	if err != nil || resumed.ID != r.ID {
-		t.Fatalf("account-local unknown cursor not restored: %v", err)
+	next, err := e.Submit(req)
+	if err != nil || next.ID == r.ID {
+		t.Fatalf("next run should be independent: id=%s err=%v", next.ID, err)
 	}
-	if final := awaitBehaviorRun(t, e, resumed.ID); final.Status != taskengine.StatusUncertain || !reflect.DeepEqual(f.events(), want) {
-		t.Fatalf("unproven retry replayed a completed account: %s %v", final.Status, f.events())
-	}
-	_ = e.Close()
-	f.mu.Lock()
-	f.completed["account-a:growth/live"] = true
-	f.mu.Unlock()
-	e = openOrdered(t, path, f)
-	resumed, err = e.Submit(req)
-	if err != nil || resumed.ID != r.ID {
-		t.Fatalf("proven cursor not restored: %v", err)
-	}
-	want = append(want, "account-a:makeup:execute")
-	if final := awaitBehaviorRun(t, e, resumed.ID); final.Status != taskengine.StatusSucceeded || !reflect.DeepEqual(f.events(), want) {
-		t.Fatalf("only unresolved account must continue: %s %v", final.Status, f.events())
+	final := awaitBehaviorRun(t, e, next.ID)
+	want = append(want, "account-a:growth/live:claim")
+	if final.Status != taskengine.StatusFailed || !reflect.DeepEqual(f.events(), want) {
+		t.Fatalf("next run replayed completed accounts or did not retry the failed task: %s %v", final.Status, f.events())
 	}
 }
 
@@ -328,33 +238,6 @@ func TestOrderedTaskSequenceCompletesOneAccountBeforeStartingAnother(t *testing.
 	}
 }
 
-func TestOrderedTaskSequenceDefaultScopeResumesUsingItsFrozenExplicitScope(t *testing.T) {
-	f := newOrderedFixture()
-	f.failKey, f.failMode = "growth/live", "unknown"
-	path := filepath.Join(t.TempDir(), "sequence.json")
-	e := openOrdered(t, path, f)
-	sequence := []string{"travel/", "growth/"}
-	r, err := e.Submit(orderedRequest(sequence))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first := awaitBehaviorRun(t, e, r.ID); first.Status != taskengine.StatusUncertain {
-		t.Fatal(first.Status)
-	}
-	_ = e.Close()
-	e = openOrdered(t, path, f)
-	resumed, err := e.Submit(orderedRequest(sequence, "account-a"))
-	if err != nil || resumed.ID != r.ID {
-		t.Fatalf("manual explicit scope lost saved default cursor: same_run=%t err=%v", resumed.ID == r.ID, err)
-	}
-	if final := awaitBehaviorRun(t, e, resumed.ID); final.Status != taskengine.StatusUncertain {
-		t.Fatal(final.Status)
-	}
-	if len(f.events()) != 3 {
-		t.Fatal("scope reconciliation replayed writes")
-	}
-}
-
 func TestOrderedTaskSequenceBusyScheduleDoesNotStopScheduler(t *testing.T) {
 	f := newOrderedFixture()
 	f.failKey, f.failMode = "travel/arrive", "pause"
@@ -381,93 +264,6 @@ func TestOrderedTaskSequenceBusyScheduleDoesNotStopScheduler(t *testing.T) {
 	saved := e.Schedules()[0]
 	if saved.NextRun == nil || !saved.NextRun.After(*plan.NextRun) || saved.LastDispatched == nil {
 		t.Fatal("busy tick did not persist the next dispatch time")
-	}
-}
-
-func TestOrderedTaskSequenceCanceledCrashPreservesUnknownCheckpoint(t *testing.T) {
-	f := newOrderedFixture()
-	f.failKey, f.failMode = "growth/live", "unknown"
-	path := filepath.Join(t.TempDir(), "sequence.json")
-	e := openOrdered(t, path, f)
-	sequence := []string{"travel/", "growth/", "makeup"}
-	r := submitOrdered(t, e, sequence)
-	_ = e.Close()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state map[string]any
-	if err = json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	for _, item := range state["runs"].([]any) {
-		run := item.(map[string]any)
-		if run["id"] == r.ID {
-			run["status"] = "running"
-			delete(run, "finished_at")
-		}
-	}
-	state["work"].(map[string]any)[r.ID].(map[string]any)["cancel_requested"] = true
-	raw, _ = json.Marshal(state)
-	if err = os.WriteFile(path, raw, 0600); err != nil {
-		t.Fatal(err)
-	}
-	e = openOrdered(t, path, f)
-	rows := e.Runs()
-	if len(rows) != 1 || rows[0].Status != taskengine.StatusUncertain || rows[0].FinishedAt == nil {
-		t.Fatal("cancel/restart discarded the unresolved checkpoint")
-	}
-	resumed, err := e.Submit(orderedRequest(sequence, "account-a"))
-	if err != nil || resumed.ID != r.ID {
-		t.Fatalf("cancel lost resumable unknown: %v", err)
-	}
-	if final := awaitBehaviorRun(t, e, resumed.ID); final.Status != taskengine.StatusUncertain {
-		t.Fatal(final.Status)
-	}
-	if len(f.events()) != 3 {
-		t.Fatal("cancel/restart replayed a mutation")
-	}
-}
-
-func TestOrderedTaskSequenceRejectsTamperedAccountCheckpoints(t *testing.T) {
-	changes := map[string]func(map[string]any){
-		"cursor":              func(hold map[string]any) { hold["index"] = 9 },
-		"next":                func(hold map[string]any) { hold["next"] = -1 },
-		"foreign-account":     func(hold map[string]any) { hold["tasks"].([]any)[0].(map[string]any)["account_id"] = "outside-account" },
-		"foreign-family":      func(hold map[string]any) { hold["tasks"].([]any)[0].(map[string]any)["key"] = "outside-task" },
-		"forged-confirmation": func(hold map[string]any) { hold["confirmed"] = map[string]bool{"outside-proof": true} },
-	}
-	for name, change := range changes {
-		t.Run(name, func(t *testing.T) {
-			f := newOrderedFixture()
-			f.failKey, f.failMode = "growth/live", "unknown"
-			path := filepath.Join(t.TempDir(), "sequence.json")
-			e := openOrdered(t, path, f)
-			r := submitOrdered(t, e, []string{"growth/", "makeup"})
-			_ = e.Close()
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var state map[string]any
-			if err = json.Unmarshal(raw, &state); err != nil {
-				t.Fatal(err)
-			}
-			work := state["work"].(map[string]any)[r.ID].(map[string]any)
-			hold := work["sequence_holds"].(map[string]any)["account-a"].(map[string]any)
-			change(hold)
-			raw, _ = json.Marshal(state)
-			if err = os.WriteFile(path, raw, 0600); err != nil {
-				t.Fatal(err)
-			}
-			if reopened, err := taskengine.Open(taskengine.Options{Path: path}); err == nil {
-				_ = reopened.Close()
-				t.Fatal("tampered sequence was accepted")
-			}
-			if _, err = os.Stat(path + ".corrupt"); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("semantic checkpoint failure was silently reset")
-			}
-		})
 	}
 }
 

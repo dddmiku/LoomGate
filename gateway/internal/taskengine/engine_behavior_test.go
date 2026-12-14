@@ -155,15 +155,15 @@ func TestMutationResponseCannotSubstituteForVerification(t *testing.T) {
 			}
 			registerBehavior(t, e, "fake", a)
 			r := awaitBehaviorRun(t, e, submitBehavior(t, e, taskengine.Request{ProviderID: "fake"}).ID)
-			if r.Status != taskengine.StatusUncertain {
-				t.Errorf("unverified mutation status = %s, want uncertain", r.Status)
+			if r.Status != taskengine.StatusFailed {
+				t.Errorf("unverified mutation status = %s, want failed", r.Status)
 			}
 			if mutations.Load() != 1 || verifications.Load() == 0 {
 				t.Errorf("mutations=%d verifications=%d", mutations.Load(), verifications.Load())
 			}
 			awaitBehaviorRun(t, e, submitBehavior(t, e, taskengine.Request{ProviderID: "fake"}).ID)
-			if mutations.Load() != 1 {
-				t.Fatal("unconfirmed mutation was replayed")
+			if mutations.Load() != 2 {
+				t.Fatal("failed run blocked the next execution")
 			}
 		})
 	}
@@ -210,7 +210,7 @@ func TestVerifiedDailyAndOneTimeIdempotencyUsesUpstreamPeriod(t *testing.T) {
 	}
 }
 
-func TestCancellationDistinguishesReadOnlyWaitFromUnconfirmedMutation(t *testing.T) {
+func TestCancellationEndsWaitWithoutLeavingAGate(t *testing.T) {
 	cases := []struct {
 		name               string
 		mutated, readError bool
@@ -245,9 +245,6 @@ func TestCancellationDistinguishesReadOnlyWaitFromUnconfirmedMutation(t *testing
 			}
 			finished := awaitBehaviorRun(t, e, r.ID)
 			want := taskengine.StatusCanceled
-			if tc.mutated {
-				want = taskengine.StatusUncertain
-			}
 			if finished.Status != want {
 				t.Errorf("status=%s want=%s", finished.Status, want)
 			}
@@ -290,8 +287,8 @@ func TestPanicIsolatedFromOtherProvidersAndNoMutationReplay(t *testing.T) {
 			}
 			if stage == "execute" || stage == "claim" || stage == "verify" {
 				awaitBehaviorRun(t, e, submitBehavior(t, e, taskengine.Request{ProviderID: "broken"}).ID)
-				if panics.Load() != 1 {
-					t.Errorf("panic during a mutation led to blind replay: calls=%d", panics.Load())
+				if panics.Load() != 2 {
+					t.Errorf("panic blocked the next execution: calls=%d", panics.Load())
 				}
 			}
 		})
@@ -402,7 +399,7 @@ func TestWaitingForAccountDoesNotConsumeAllWorkerCapacity(t *testing.T) {
 	e.Cancel(third.ID)
 }
 
-func TestUncertaintyCannotBeOverwrittenByALaterTaskFailure(t *testing.T) {
+func TestTaskFailureAggregateStaysFailedWhenAnyTaskFails(t *testing.T) {
 	e := openBehaviorEngine(t, taskengine.Options{})
 	a := &behaviorAdapter{discover: func(context.Context, taskengine.Scope) ([]taskengine.Task, error) {
 		return []taskengine.Task{syntheticTask("fake", "account-a", "uncertain"), syntheticTask("fake", "account-b", "failed")}, nil
@@ -416,7 +413,7 @@ func TestUncertaintyCannotBeOverwrittenByALaterTaskFailure(t *testing.T) {
 	}}
 	registerBehavior(t, e, "fake", a)
 	r := awaitBehaviorRun(t, e, submitBehavior(t, e, taskengine.Request{ProviderID: "fake"}).ID)
-	if r.Status != taskengine.StatusUncertain {
-		t.Errorf("aggregate=%s, want uncertain while any mutation is unconfirmed", r.Status)
+	if r.Status != taskengine.StatusFailed {
+		t.Errorf("aggregate=%s, want failed when any task failed", r.Status)
 	}
 }

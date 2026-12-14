@@ -132,36 +132,3 @@ func TestTravelExplicitNoBuddyRemainsManual(t *testing.T) {
 		t.Fatal("manual adoption advanced to travel or wrote upstream")
 	}
 }
-
-func TestTravelInstanceIDUnknownActionSurvivesRestartWithoutReplay(t *testing.T) {
-	for _, key := range []string{"travel/depart", "travel/claim"} {
-		t.Run(key, func(t *testing.T) {
-			a, f, _ := travelBuddyContractSetup(t, `{"buddy":{"instance_id":17,"name":"Synthetic Buddy"}}`)
-			f.reject = true
-			if key == "travel/claim" {
-				f.travel, f.record = "arrived", 812
-			}
-			path := filepath.Join(t.TempDir(), "tasks.json")
-			e := lifecycleEngine(t, a, path)
-			defer func() { e.Close() }()
-			if run := runLifecycle(t, e, key); run.Status != taskengine.StatusUncertain {
-				t.Fatal("unknown travel action was not retained")
-			}
-			e.Close()
-			f.mu.Lock()
-			f.reject, f.travel, f.record = false, "idle", 0
-			f.mu.Unlock()
-			e = lifecycleEngine(t, a, path)
-			if run := runLifecycle(t, e, key); run.Status != taskengine.StatusUncertain {
-				t.Fatal("restart cleared an unconfirmed travel action")
-			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			posts := f.counts["/activity/growth/buddy/"+key]
-			if posts != 1 {
-				t.Fatalf("unknown action was replayed after restart: posts=%d", posts)
-			}
-			t.Logf("action=%s restart_status=uncertain action_posts=%d", key, posts)
-		})
-	}
-}

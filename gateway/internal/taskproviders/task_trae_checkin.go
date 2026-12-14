@@ -152,14 +152,6 @@ func (m *traeCheckinModule) stopAutomaticRetry(a *auth.Auth) error {
 }
 
 func (m *traeCheckinModule) Inspect(ctx context.Context, a *auth.Auth, t taskengine.Task) (taskengine.Observation, error) {
-	if t.PendingVerification {
-		// Discovery may have encountered a status refusal before the engine
-		// attaches its exact pending marker. Close that local retry permission
-		// even when the cooldown prevents another status request here.
-		if err := m.stopAutomaticRetry(a); err != nil {
-			return taskengine.Observation{}, err
-		}
-	}
 	if t.PeriodKey != m.day() {
 		return observation("blocked", "签到业务日已变化，请保留旧操作并核验。"), nil
 	}
@@ -173,7 +165,7 @@ func (m *traeCheckinModule) Inspect(ctx context.Context, a *auth.Auth, t taskeng
 	state, err := m.api.Status(ctx, a)
 	if err != nil {
 		if trae.IsRateLimited(err) {
-			if err = m.backoffWithRecovery(a, 9074, !t.PendingVerification); err != nil {
+			if err = m.backoffWithRecovery(a, 9074, true); err != nil {
 				return taskengine.Observation{}, err
 			}
 			return observation("manual", "官方返回 9074，已持久化退避。"), nil

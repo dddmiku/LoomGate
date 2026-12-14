@@ -3,7 +3,6 @@ package taskengine_test
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"sync/atomic"
@@ -161,63 +160,39 @@ func TestDeferredTickIsolatesHookFailureAndProcessesReservedPartialResult(t *tes
 	}
 }
 
-func TestDeferredTickDoesNotSpendReservationsBehindActiveOrUnknownWork(t *testing.T) {
-	for _, unknown := range []bool{false, true} {
-		t.Run(map[bool]string{false: "active", true: "unknown"}[unknown], func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "state.json")
-			e := openBehaviorEngine(t, taskengine.Options{Path: path})
-			entered, release := make(chan struct{}), make(chan struct{})
-			var takes, executes atomic.Int32
-			a := &deferredAdapter{behaviorAdapter: singleAdapter(syntheticTask("fake", "account-a", "checkin"))}
-			a.execute = func(ctx context.Context, task taskengine.Task) (taskengine.Observation, error) {
-				executes.Add(1)
-				if unknown {
-					return taskengine.UnknownAction(task, taskengine.StageExecute, phase("pending")), errors.New("synthetic lost response")
-				}
-				close(entered)
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-				return taskengine.Accepted(task, taskengine.StageExecute, phase("pending")), nil
-			}
-			a.take = func(context.Context, time.Time, []taskengine.Schedule) ([]taskengine.Request, error) {
-				takes.Add(1)
-				return []taskengine.Request{deferredRequest()}, nil
-			}
-			if err := e.Register("fake", a); err != nil {
-				t.Fatal(err)
-			}
-			deferredPlan(t, e, "fake")
-			r := submitBehavior(t, e, deferredRequest())
-			if unknown {
-				if got := awaitBehaviorRun(t, e, r.ID); got.Status != taskengine.StatusUncertain {
-					t.Fatalf("missing unknown marker: %s", got.Status)
-				}
-			} else {
-				defer close(release)
-				awaitBehaviorSignal(t, entered)
-			}
-			before, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i := 0; i < 3; i++ {
-				if err = e.Tick(time.Now()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			after, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if takes.Load() != 0 || executes.Load() != 1 || len(e.Runs()) != 1 {
-				t.Fatalf("reserved or repeated protected work: takes=%d executes=%d runs=%d", takes.Load(), executes.Load(), len(e.Runs()))
-			}
-			if unknown && string(before) != string(after) {
-				t.Fatal("deferred tick rewrote the unknown journal")
-			}
-		})
+func TestDeferredTickDoesNotSpendReservationsBehindActiveWork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	e := openBehaviorEngine(t, taskengine.Options{Path: path})
+	entered, release := make(chan struct{}), make(chan struct{})
+	var takes, executes atomic.Int32
+	a := &deferredAdapter{behaviorAdapter: singleAdapter(syntheticTask("fake", "account-a", "checkin"))}
+	a.execute = func(ctx context.Context, task taskengine.Task) (taskengine.Observation, error) {
+		executes.Add(1)
+		close(entered)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return taskengine.Accepted(task, taskengine.StageExecute, phase("pending")), nil
+	}
+	a.take = func(context.Context, time.Time, []taskengine.Schedule) ([]taskengine.Request, error) {
+		takes.Add(1)
+		return []taskengine.Request{deferredRequest()}, nil
+	}
+	if err := e.Register("fake", a); err != nil {
+		t.Fatal(err)
+	}
+	deferredPlan(t, e, "fake")
+	submitBehavior(t, e, deferredRequest())
+	defer close(release)
+	awaitBehaviorSignal(t, entered)
+	for i := 0; i < 3; i++ {
+		if err := e.Tick(time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if takes.Load() != 0 || executes.Load() != 1 || len(e.Runs()) != 1 {
+		t.Fatalf("reserved or repeated protected work: takes=%d executes=%d runs=%d", takes.Load(), executes.Load(), len(e.Runs()))
 	}
 }
 

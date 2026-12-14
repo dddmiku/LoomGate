@@ -18,7 +18,7 @@ func resultIdentity(r TaskResult) taskResultIdentity {
 
 func terminalTaskResult(status Status) bool {
 	switch status {
-	case StatusSucceeded, StatusFailed, StatusCanceled, StatusUncertain, StatusSkipped, StatusManual:
+	case StatusSucceeded, StatusFailed, StatusCanceled, StatusSkipped, StatusManual:
 		return true
 	default:
 		return false
@@ -32,9 +32,6 @@ func normalizeTaskResult(status Status, err error) Status {
 	status = mergeStatus(status, StatusFailed)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		status = StatusCanceled
-	}
-	if errors.Is(err, ErrUncertain) {
-		status = StatusUncertain
 	}
 	return status
 }
@@ -76,9 +73,6 @@ func (e *Engine) recordTaskResult(runID string, task Task, status Status) error 
 func (e *Engine) recordTaskResultWith(runID string, task Task, status Status, alreadyDone bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, pending := e.state.Uncertain[taskKey(task)]; pending {
-		status = StatusUncertain
-	}
 	if !terminalTaskResult(status) {
 		return nil
 	}

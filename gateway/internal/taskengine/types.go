@@ -28,7 +28,6 @@ const (
 	StatusSucceeded Status = "succeeded"
 	StatusFailed    Status = "failed"
 	StatusCanceled  Status = "canceled"
-	StatusUncertain Status = "uncertain"
 	StatusSkipped   Status = "skipped"
 	StatusManual    Status = "manual_action"
 
@@ -41,11 +40,12 @@ var (
 	ErrBusy      = errors.New("task already has an active lease")
 	ErrInvalid   = errors.New("invalid task configuration")
 	ErrLeaseLost = errors.New("task lease lost")
-	ErrUncertain = errors.New("previous non-idempotent execution needs verification")
+	// errUnconfirmed marks an action whose outcome could not be confirmed.
+	// The run ends as failed and the next scheduled run executes normally.
+	errUnconfirmed = errors.New("task result unconfirmed")
 	// ErrLegacyScheduleImportBlocked means the one-time legacy schedule import
-	// was skipped because user-owned data (existing plans or in-flight
-	// mutations) must not be overwritten. The import marker stays unset so the
-	// operator can retry after resolving the state.
+	// was skipped because user-owned plans must not be overwritten. The import
+	// marker stays unset so the operator can retry after resolving the state.
 	ErrLegacyScheduleImportBlocked = errors.New("legacy schedule import blocked by existing state")
 )
 var IDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
@@ -182,11 +182,9 @@ type Target struct {
 type Task struct {
 	Definition
 	Target
-	State               *Observation `json:"state,omitempty"`
-	PendingVerification bool         `json:"pending_verification,omitempty"`
-	// Set only by the engine after a successful adapter action result is durably
-	// recorded. Missing on an interrupted/unknown response; never inferred from
-	// an empty directory or HTTP200 alone.
+	State *Observation `json:"state,omitempty"`
+	// Set only by the engine after an adapter action result is accepted during
+	// the current run. Never inferred from an empty directory or HTTP200 alone.
 	AcceptedStage Stage `json:"accepted_stage,omitempty"`
 	actionAttempt string
 	actionStage   Stage

@@ -1,4 +1,13 @@
-# Changelog
+﻿# Changelog
+
+## v1.1.11
+
+- 任务引擎移除跨轮「待确认/人工复核」闸门：动作结果未能确认时本次记失败，下一轮计划直接重新执行；
+  同一轮内仍先 Inspect/Verify 再判定结果。历史遗留的 uncertain 状态、待确认证据和序列挂起记录在启动时结清为失败，
+  未完成的中断运行也不再保留恢复游标等待人工处理。
+- Workbench 移除待确认投影与 UI 提示，启动后不会再有账号卡在「待确认」。
+- Trae Remote 建会话收到 409 operation_in_progress 时按 retry_after_seconds 短暂等待并重试（最多两次）；
+  流内 4011 限流改为换号重试，重试用尽返回 429 upstream_rate_limited。
 
 ## v1.1.10
 

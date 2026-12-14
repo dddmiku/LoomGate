@@ -72,15 +72,6 @@ func (e *Engine) deferredActiveLocked(s Schedule) bool {
 	return false
 }
 
-func (e *Engine) deferredPendingLocked(s Schedule) bool {
-	for _, task := range e.state.PendingTasks {
-		if task.ProviderID == s.ProviderID && (len(s.AccountIDs) == 0 || contains(s.AccountIDs, task.AccountID)) && taskIncluded(s.TaskKey, s.TaskSequence, task.Key) {
-			return true
-		}
-	}
-	return false
-}
-
 func safeDeferred(ctx context.Context, a DeferredRequestAdapter, now time.Time, schedules []Schedule) (requests []Request, err error) {
 	defer func() {
 		if recover() != nil {
@@ -109,9 +100,7 @@ func (e *Engine) tickDeferred(now time.Time) error {
 	}
 	for _, plan := range e.state.Schedules {
 		adapter, ok := e.adapters[plan.ProviderID].(DeferredRequestAdapter)
-		// A pending account must not indefinitely block unrelated accounts in
-		// an all-accounts plan. Recheck pending work per candidate below.
-		if !ok || !plan.Enabled || migrationSchedulePaused(e.state, plan.ID) || e.deferredActiveLocked(plan) || len(plan.AccountIDs) == 1 && e.deferredPendingLocked(plan) {
+		if !ok || !plan.Enabled || migrationSchedulePaused(e.state, plan.ID) || e.deferredActiveLocked(plan) {
 			continue
 		}
 		s := sources[plan.ProviderID]
@@ -162,7 +151,7 @@ func (e *Engine) tickDeferred(now time.Time) error {
 			allowed := ok && !e.closed && !e.draining && plan.Enabled && !migrationSchedulePaused(e.state, plan.ID) && plan.ProviderID == id && taskIncluded(plan.TaskKey, plan.TaskSequence, request.TaskKey) && (len(plan.AccountIDs) == 0 || contains(plan.AccountIDs, request.AccountIDs[0]))
 			if allowed {
 				probe := Schedule{ProviderID: id, TaskKey: request.TaskKey, AccountIDs: request.AccountIDs}
-				allowed = !e.deferredActiveLocked(probe) && !e.deferredPendingLocked(probe)
+				allowed = !e.deferredActiveLocked(probe)
 			}
 			var err error
 			if allowed {

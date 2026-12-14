@@ -123,7 +123,6 @@ var logStatusText = map[Status]string{
 	StatusSucceeded:       "本次操作已核验",
 	StatusFailed:          "失败",
 	StatusCanceled:        "已取消",
-	StatusUncertain:       "结果未确认",
 	StatusSkipped:         "已跳过",
 	StatusManual:          "需要人工",
 	StatusMigrationPaused: "迁移暂停",
@@ -225,11 +224,6 @@ func stepLine(stamp func(time.Time) string, s Step) string {
 			return b.String() + "需要人工处理"
 		}
 		return b.String() + text + "（需要人工）"
-	case StatusUncertain:
-		if text == "" {
-			text = "操作结果尚未确认，请先核验，不要重复提交"
-		}
-		return b.String() + text + "（结果未确认）"
 	case StatusCanceled:
 		return b.String() + "已取消"
 	case StatusFailed:

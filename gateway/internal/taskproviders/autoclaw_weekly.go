@@ -92,7 +92,7 @@ func (a *AutoClawWeekly) Inspect(ctx context.Context, t taskengine.Task) (tasken
 	r, err := a.Client.WeeklyCredits(ctx, id, t.PeriodKey)
 	if err != nil {
 		var failure *autoclaw.ActivityError
-		if !t.PendingVerification && t.PeriodKey == autoclaw.ActivityWeek(a.now()) && errors.As(err, &failure) && failure.Kind == "authentication_required" {
+		if t.PeriodKey == autoclaw.ActivityWeek(a.now()) && errors.As(err, &failure) && failure.Kind == "authentication_required" {
 			return taskengine.Observation{Phase: "ready", Summary: "读取账本需要续期；执行阶段先续期并核验，未核验前不提交活跃请求。"}, nil
 		}
 		return taskengine.Observation{Phase: "blocked", Summary: "官方周积分账本尚未读取成功，本次不提交。"}, err
