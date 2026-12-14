@@ -40,6 +40,10 @@ func TestClassify(t *testing.T) {
 		{200, `{"code":1,"msg":"credits exhausted, please top up"}`, ErrHardCredit},
 		{200, `{"code":10001,"msg":"积分不足，请充值"}`, ErrHardCredit},
 		{400, `{"code":1,"msg":"额度用尽"}`, ErrHardCredit},
+		// 生产 2026-12-15 实测：CN 账号 429 + code 14018，文案是“额度已用尽”
+		// （比旧词表多一个“已”）。此前落 429 兜底成 soft_rate 且不记冷却，
+		// 同一个耗尽账号被反复选中。
+		{429, `{"error":{"data":{"code":14018,"msg":"额度已用尽，请访问以下链接，购买加量包以获取更多额度：https://www.codebuddy.cn/profile/usage ","requestId":"req-fixture"}}}`, ErrHardCredit},
 		{429, ``, ErrSoftRate},
 		// 限流文案（issue #28）：状态码不是 429 时也必须识别为软限流，
 		// 否则账号不会被冷却，下次请求仍会被选中。

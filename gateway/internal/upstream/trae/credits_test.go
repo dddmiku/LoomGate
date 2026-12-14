@@ -125,9 +125,12 @@ func TestCheckinDeviceIDGeneration(t *testing.T) {
 			t.Fatalf("gen=%d 与 gen=%d 派生相同（%s）——换号重试会原地重发", gen, prev, got)
 		}
 		seen[got] = gen
-		if len(got) != 16 || strings.Trim(got, "0123456789") != "" {
-			t.Fatalf("gen=%d 设备号 %q 不是 16 位纯数字", gen, got)
+		if len(got) != 15 || got[0] == '0' || strings.Trim(got, "0123456789") != "" {
+			t.Fatalf("gen=%d 设备号 %q 不是 15 位纯数字（首位非 0）", gen, got)
 		}
+	}
+	if len(gen0) != 15 || gen0[0] == '0' || strings.Trim(gen0, "0123456789") != "" {
+		t.Fatalf("gen=0 设备号 %q 不是 15 位纯数字（首位非 0）", gen0)
 	}
 	// 跨账号不能碰撞（否则一个账号的 9074 会牵连另一个）。
 	other := &auth.Auth{UID: "181886336895657"}

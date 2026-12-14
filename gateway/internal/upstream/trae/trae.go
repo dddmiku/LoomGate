@@ -150,8 +150,10 @@ func buildHeaders(a *auth.Auth) http.Header {
 	set("X-Cloudide-Token", token)
 	set("x-uid", a.UID)
 	set("x-app-id", "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
-	set("x-device-id", stableDeviceID(a.UID, "device"))
-	set("x-machine-id", stableDeviceID(a.UID, "machine"))
+	// Trae CN 只接受客户端的 15 位 device / 64 位 hex machine 形态；旧的
+	// 32 位 hex device 会被模型网关以业务码 4011 拒绝（见 device.go 注释）。
+	set("x-device-id", traeCNDeviceID(a.UID))
+	set("x-machine-id", traeCNMachineID(a.UID))
 	set("x-request-id", stableDeviceID(a.UID, "request"))
 	set("x-ide-version", soloGatewayVersion)
 	set("x-ide-version-code", soloGatewayVersionCode)

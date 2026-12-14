@@ -45,7 +45,7 @@ func (c *Client) TaskRefresh(ctx context.Context, a *auth.Auth) (auth.TokenUpdat
 			raw[i] = 0
 		}
 	}()
-	if err != nil || len(raw) > 1<<20 || response.StatusCode != 200 {
+	if err != nil || len(raw) > 1<<20 {
 		return auth.TokenUpdate{}, errors.New("credential_refresh_response_invalid")
 	}
 	var envelope struct {
@@ -57,11 +57,19 @@ func (c *Client) TaskRefresh(ctx context.Context, a *auth.Auth) (auth.TokenUpdat
 			Domain  string `json:"domain"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Code == nil {
-		return auth.TokenUpdate{}, errors.New("credential_refresh_schema_invalid")
-	}
-	if *envelope.Code == 12153 {
+	parsed := json.Unmarshal(raw, &envelope) == nil
+	// 生产 2026-12-15 实测：撤销的 refresh token 返回 HTTP 401 + JSON
+	// {"code":12153,"msg":"refresh token revoked"}。旧实现先按 status!=200
+	// 丢弃了正文，保活任务只能报 upstream_failed 且账号不会进入重登流程。
+	// 仅在正文明确给出 12153 时按“会话失效”处理；其余非 200 仍保持原口径。
+	if parsed && envelope.Code != nil && *envelope.Code == 12153 {
 		return auth.TokenUpdate{}, &TaskRefreshRejected{Code: 12153}
+	}
+	if response.StatusCode != 200 {
+		return auth.TokenUpdate{}, errors.New("credential_refresh_response_invalid")
+	}
+	if !parsed || envelope.Code == nil {
+		return auth.TokenUpdate{}, errors.New("credential_refresh_schema_invalid")
 	}
 	if *envelope.Code != 0 {
 		return auth.TokenUpdate{}, errors.New("credential_refresh_business_failed")

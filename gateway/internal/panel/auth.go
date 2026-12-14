@@ -419,7 +419,7 @@ func randomURLSafe(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// randomDigits 生成 n 位十进制数字串（Trae 授权要 19 位 device_id）。
+// randomDigits 生成 n 位十进制数字串（Trae CN 授权要 15 位 device_id）。
 func randomDigits(n int) (string, error) {
 	buf := make([]byte, n)
 	if _, err := rand.Read(buf); err != nil {

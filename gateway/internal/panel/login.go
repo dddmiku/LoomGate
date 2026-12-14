@@ -126,13 +126,19 @@ func (s *Server) traeLoginStart() map[string]any {
 	if err != nil {
 		return map[string]any{"ok": false, "message": "生成授权链接失败：" + err.Error()}
 	}
-	machineID, err := randomHex(32)
+	// Trae CN 授权页与模型网关都要求客户端的设备形态：15 位 device_id +
+	// 64 位 hex machine_id。旧的 19 位 / 32 位 hex 会被模型网关以 4011 拒绝
+	// （2026-12-11 上游实测，见 upstream/trae/device.go）。
+	machineID, err := randomHex(64)
 	if err != nil {
 		return map[string]any{"ok": false, "message": "生成授权链接失败：" + err.Error()}
 	}
-	deviceID, err := randomDigits(19)
+	deviceID, err := randomDigits(15)
 	if err != nil {
 		return map[string]any{"ok": false, "message": "生成授权链接失败：" + err.Error()}
+	}
+	if strings.HasPrefix(deviceID, "0") {
+		deviceID = "1" + deviceID[1:]
 	}
 	return map[string]any{"ok": true, "url": TraeBuildAuthURL(traceID, machineID, deviceID, ""), "login_id": traceID}
 }

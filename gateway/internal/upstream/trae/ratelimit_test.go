@@ -49,10 +49,13 @@ func TestCheckinDeviceRotationEscapes9074(t *testing.T) {
 	if g0 == g1 || g1 == g2 || g0 == g2 {
 		t.Fatalf("各代设备号必须互不相同：%s / %s / %s", g0, g1, g2)
 	}
-	// 形态要求：16 位纯数字（对齐真实客户端）。
+	// 形态要求：15 位纯数字、首位非 0（对齐 Trae CN 客户端）。
 	for _, id := range []string{g0, g1, g2} {
-		if len(id) != 16 {
-			t.Fatalf("设备号应为 16 位，实际 %q（%d 位）", id, len(id))
+		if len(id) != 15 {
+			t.Fatalf("设备号应为 15 位，实际 %q（%d 位）", id, len(id))
+		}
+		if id[0] == '0' {
+			t.Fatalf("设备号首位不能为 0：%q", id)
 		}
 		for _, c := range id {
 			if c < '0' || c > '9' {

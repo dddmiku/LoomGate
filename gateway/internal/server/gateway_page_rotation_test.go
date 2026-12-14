@@ -38,12 +38,13 @@ func gatewayPageUpstream(t *testing.T, calls *[]string) *upstream.Client {
 func TestChatGatewayPageRotatesToHealthyAccount(t *testing.T) {
 	var calls []string
 	up := gatewayPageUpstream(t, &calls)
+	pool := testPoolWith(
+		&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "u2", AccessToken: "at2", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "u3", AccessToken: "at3", ExpiresAt: 9999999999},
+	)
 	handler := NewHandler(Config{
-		Pool: testPoolWith(
-			&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999},
-			&auth.Auth{UID: "u2", AccessToken: "at2", ExpiresAt: 9999999999},
-			&auth.Auth{UID: "u3", AccessToken: "at3", ExpiresAt: 9999999999},
-		),
+		Pool:             pool,
 		Upstream:         up,
 		MaxSoftRotations: 3,
 	})
@@ -63,6 +64,17 @@ func TestChatGatewayPageRotatesToHealthyAccount(t *testing.T) {
 	}
 	if len(calls) < 2 {
 		t.Fatalf("upstream called %d time(s); want a retry on another account", len(calls))
+	}
+	// 同一请求里一个账号被网关页拒绝、另一个账号成功 → 被拒账号记一次失败，
+	// 连续命中达到熔断阈值后自动退避，避免失效账号反复被选中。
+	failed := 0
+	for _, uid := range []string{"u1", "u2", "u3"} {
+		if st, ok := pool.Status(uid); ok && st.BreakerFails > 0 {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("want exactly one rejected peer counted as a failure, got %d", failed)
 	}
 }
 

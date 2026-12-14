@@ -16,6 +16,7 @@ package trae
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,22 +111,17 @@ func checkinDeviceID(uid string) string {
 // 改了会让所有账号在签到侧变成「新设备」，白白丢掉上游的设备维度状态）；
 // gen>0 掺入代数，得到与第 0 代无关的新设备号。
 func checkinDeviceIDGen(uid string, gen int) string {
-	material := uid
-	if gen > 0 {
-		material = fmt.Sprintf("%s#gen%d", uid, gen)
+	if gen <= 0 {
+		// Trae CN 客户端的签到设备是 15 位纯数字；聊天头与签到头共用同一值。
+		return traeCNDeviceID(uid)
 	}
-	sum := deviceID(material, "checkin")
-	// 取十六进制前缀转十进制并截到 16 位：形态与真实客户端一致（纯数字）。
+	// gen>0 只用于 9074 后换设备重试。混入代数后仍是 15 位且首位非 0。
+	sum := sha256.Sum256([]byte(fmt.Sprintf("trae-device:checkin:%s#gen%d", uid, gen)))
 	var value uint64
 	for i := 0; i < 16 && i < len(sum); i++ {
-		digit := sum[i]
-		if digit >= 'a' {
-			value = value*16 + uint64(digit-'a'+10)
-		} else {
-			value = value*16 + uint64(digit-'0')
-		}
+		value = value*256 + uint64(sum[i])
 	}
-	return fmt.Sprintf("%016d", value%10000000000000000)
+	return fmt.Sprintf("%d", 100000000000000+value%900000000000000)
 }
 
 // postTraeAPI 向 Trae API 发一个 POST，返回解析后的对象。

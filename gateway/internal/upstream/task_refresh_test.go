@@ -14,7 +14,7 @@ import (
 )
 
 func TestTaskRefreshOfficialHTTPStrictCancelableAndSingleAttempt(t *testing.T) {
-	for _, mode := range []string{"valid", "missing_code", "missing_expiry", "oversize_expiry", "realm_change", "session_dead", "redirect", "cancel"} {
+	for _, mode := range []string{"valid", "missing_code", "missing_expiry", "oversize_expiry", "realm_change", "session_dead", "session_dead_http401", "redirect", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			var calls atomic.Int32
 			entered := make(chan struct{}, 1)
@@ -45,8 +45,11 @@ func TestTaskRefreshOfficialHTTPStrictCancelableAndSingleAttempt(t *testing.T) {
 					data["expiresIn"] = 9e18
 				case "realm_change":
 					data["domain"] = "www.workbuddy.ai"
-				case "session_dead":
+				case "session_dead", "session_dead_http401":
 					envelope["code"] = 12153
+				}
+				if mode == "session_dead_http401" {
+					w.WriteHeader(http.StatusUnauthorized)
 				}
 				json.NewEncoder(w).Encode(envelope)
 			}))
@@ -69,7 +72,7 @@ func TestTaskRefreshOfficialHTTPStrictCancelableAndSingleAttempt(t *testing.T) {
 			} else if err == nil {
 				t.Fatal("invalid refresh accepted")
 			}
-			if mode == "session_dead" {
+			if mode == "session_dead" || mode == "session_dead_http401" {
 				var rejected *TaskRefreshRejected
 				if !errors.As(err, &rejected) || rejected.Code != 12153 {
 					t.Fatal("typed rejection missing")

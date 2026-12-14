@@ -1805,6 +1805,11 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	// 的号是账号维度被上游标记，立即停用（见 pool.FlagReviewAccount）。这比「连续 N 次」
 	// 的弱证据准确得多，且能当场止损，不用等它再被选中两次。
 	var reviewRejectedUIDs []string
+	// gatewayRejectedUIDs 记录本次请求里被上游代理层 HTML 授权页拒绝过的账号。
+	// 单次网关页可能是临时风控，不能立刻惩罚账号；但同一请求换号后若另一个账号
+	// 成功，就证明拒绝是账号维度。此时给被拒账号记一次 NoteError，达到熔断阈值
+	// 后自动退避，避免失效账号反复被选中、把每个请求都拖到 503。
+	var gatewayRejectedUIDs []string
 	// readRotate 统计「上游掐流且客户端还没收到任何内容」时已换号重试的次数。
 	// 上游偶发 INTERNAL_ERROR / 连接中断（2026-09-30 实测约占请求的 0.7%），此时换号
 	// 重发往往能成功；但只在**客户端还什么都没收到**时才安全——已经推过内容再重发
@@ -2202,9 +2207,10 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			//
 			// 现在的口径与渠道拒绝/内容审核一致：先换号再试（softRotate 上限）。
 			// 用 fail 而不是 releaseHeld：必须解绑会话粘性，否则下一轮又落回同一个
-			// 被拒的号，换号形同虚设。仍然不把 HTML 回显给调用方；也不把该形态
-			// 记成账号故障（代理页可能是临时风控），因此不调 NoteError。
+			// 被拒的号，换号形同虚设。仍然不把 HTML 回显给调用方；单次不直接记账号
+			// 故障，等同一请求里其他账号成功后再记（见 gatewayRejectedUIDs）。
 			if kind == upstream.ErrUpstreamGateway {
+				gatewayRejectedUIDs = append(gatewayRejectedUIDs, acct.UID)
 				if softRotate < h.cfg.MaxSoftRotations {
 					softRotate++
 					log.Printf("INFO: [服务] 上游返回网关页 — trying another account (%d/%d) uid=%s status=%d model=%s",
@@ -2535,6 +2541,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 成功即证明该模型已恢复：清掉无上游墙钟的限流条目（见 ClearModelLimit）。
 			h.cfg.Pool.ClearModelLimit(acct.UID, bareModel)
 			flagReviewRejectedPeers(h.cfg.Pool, reviewRejectedUIDs, acct.UID, bareModel)
+			noteGatewayRejectedPeers(h.cfg.Pool, gatewayRejectedUIDs)
 			// 绑定用 stickyKey（含无显式会话标识客户端的正文回退键）。
 			if stickyKey != "" && h.cfg.Session != nil {
 				h.cfg.Session.Bind(stickyKey, acct.UID)
@@ -2612,6 +2619,34 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				writeContextFailure(detail)
 				return
 			}
+			// 上游在流内明确拒绝（例如 Trae 的 4011 日额度/限流）。流式路径已有
+			// 换号与 429/400 映射，非流式此前统一落成 502 upstream_parse，客户端
+			// 只会看到“解析失败”。这里保持同一口径：可重试的限流先换号，用尽后
+			// 回 429 upstream_rate_limited；其余明确拒绝回 400 upstream_rejected_request。
+			if rejection := upstream.StreamUpstreamRejection(err); rejection != nil && rejection.Code != 0 {
+				if rejection.IsRateLimit() && readRotate < maxReadRotations {
+					readRotate++
+					log.Printf("WARN: [服务] 非流式上游流内限流（code=%d）—— 换号重试（第 %d/%d 次）uid=%s 模型=%s",
+						rejection.Code, readRotate, maxReadRotations, logfmt.UID8(acct.UID), bareModel)
+					h.cfg.Pool.NoteTransientError(acct.UID)
+					fail(acct.UID)
+					tried[acct.UID] = true
+					continue
+				}
+				st.status = http.StatusBadRequest
+				code := "upstream_rejected_request"
+				if rejection.IsRateLimit() {
+					st.status = http.StatusTooManyRequests
+					code = "upstream_rate_limited"
+					log.Printf("WARN: [服务] 非流式上游流内限流（code=%d），换号重试次数已用尽 uid=%s 模型=%s 原文=%s",
+						rejection.Code, logfmt.UID8(acct.UID), bareModel, logfmt.Truncate(rejection.Message, 200))
+				} else {
+					log.Printf("WARN: [服务] 非流式上游拒绝本次请求（不可重试）uid=%s 模型=%s code=%d 原文=%s",
+						logfmt.UID8(acct.UID), bareModel, rejection.Code, logfmt.Truncate(rejection.Message, 200))
+				}
+				writeOpenAIError(w, st.status, code, upstream.RedactUpstreamDetail(rejection.Detail()))
+				return
+			}
 			// 上游流解析失败：客户端还没看到任何输出，回 502 并告知原因。
 			//
 			// 必须落日志：此前这里只写响应不记日志，于是生产出现 502 时日志里
@@ -2640,6 +2675,7 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		h.cfg.Pool.BlockModelClear(acct.UID, bareModel)
 		h.cfg.Pool.ClearModelLimit(acct.UID, bareModel)
 		flagReviewRejectedPeers(h.cfg.Pool, reviewRejectedUIDs, acct.UID, bareModel)
+		noteGatewayRejectedPeers(h.cfg.Pool, gatewayRejectedUIDs)
 		if stickyKey != "" && h.cfg.Session != nil {
 			h.cfg.Session.Bind(stickyKey, acct.UID)
 		}
@@ -3025,6 +3061,16 @@ func flagReviewRejectedPeers(p *pool.Pool, rejected []string, succeededUID, mode
 			log.Printf("WARN: [服务] 内容审核拒绝 — disabling account "+
 				"uid=%s reason=peer-succeeded (account-level flag) model=%s", logfmt.UID8(uid), model)
 		}
+	}
+}
+
+// noteGatewayRejectedPeers 在另一个账号成功时，为同一请求里被代理层 HTML
+// 授权页拒绝过的账号记一次账号失败，喂给池的熔断器。代理层页面本身不重试账号，
+// 但持续命中同一批账号说明这些账号的会话/网关授权已经坏了；熔断器按指数退避，
+// 不会永久停用，也不会因单次域名级故障误伤全部账号（只有同请求另有成功才记账）。
+func noteGatewayRejectedPeers(p *pool.Pool, rejected []string) {
+	for _, uid := range rejected {
+		p.NoteError(uid)
 	}
 }
 
