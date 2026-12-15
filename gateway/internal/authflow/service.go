@@ -586,8 +586,12 @@ func (s *Service) call(ctx context.Context, cancel context.CancelFunc, f Flow, f
 	f.Action = ""
 	f.ErrorCode = ""
 	f.UpstreamCode = nil
+	// 轮询退避上限 4 秒（2s→4s→4s…）。前端按 next_poll_at 定时，间隔直接决定
+	// 「授权成功」被发现的延迟；8 秒上限让扫码确认后最坏多等 8 秒，且 45 次轮询
+	// 就耗尽旧的 90 秒自动检查预算（2026-12-15 生产 flows 实测多条第 86–109 秒
+	// 才轮询到成功）。上限降到 4 秒把最坏延迟减半。
 	delay := 2 * time.Second
-	for i := 0; i < f.Polls && delay < 8*time.Second; i++ {
+	for i := 0; i < f.Polls && delay < 4*time.Second; i++ {
 		delay *= 2
 	}
 	f.NextPollAt = s.opts.Now().Add(delay)

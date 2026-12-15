@@ -360,19 +360,24 @@ func (p *Pool) SetRandomSource(fn func(n int64) int64) {
 // Add 加入账号；已存在则保留原状态、更新凭证（upsert 单账号）。
 func (p *Pool) Add(a *auth.Auth) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.upsertLocked(a)
+	freed := p.upsertLocked(a)
+	p.mu.Unlock()
+	if freed {
+		p.broadcastSlotFreed()
+	}
 }
 
 // SyncToDir 用最新扫描结果对齐池：新账号加入、消失的账号剔除（状态保留）。
 // 剔除结果持久化回 state.json，避免已删账号在下次启动时被 load() 复活。
 func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	seen := make(map[string]bool, len(auths))
+	freed := false
 	for _, a := range auths {
 		seen[a.UID] = true
-		p.upsertLocked(a)
+		if p.upsertLocked(a) {
+			freed = true
+		}
 	}
 	changed := false
 	for uid := range p.byUID {
@@ -386,19 +391,26 @@ func (p *Pool) SyncToDir(auths []*auth.Auth) {
 	if changed {
 		p.saveLocked()
 	}
+	p.mu.Unlock()
+	if freed {
+		p.broadcastSlotFreed()
+	}
 }
 
-// upsertLocked 更新或插入单个账号；已存在则只换凭证、保留 credits/cooling 状态。
+// upsertLocked 更新或插入单个账号；已存在则换凭证并保留 credits/cooling 状态，
+// 但重登换入新凭据时会解除池级停用（见 reviveOnReloginLocked）。
+// 返回值报告本次是否因重登解除了停用（调用方解锁后需广播名额）。
 // 调用方必须已持有 p.mu；Add 与 SyncToDir 共用此 upsert 逻辑。
-func (p *Pool) upsertLocked(a *auth.Auth) {
+func (p *Pool) upsertLocked(a *auth.Auth) bool {
 	epoch, persisted, observed := p.observeAccountEpochLocked(a.UID)
 	if e, ok := p.byUID[a.UID]; ok {
+		revived := p.reviveOnReloginLocked(e, a)
 		e.a = a // 保留 credits/cooling 状态
 		if p.stateFp != "" && observed && (!persisted || epoch != p.persistBase.AccountEpochs[a.UID]) {
 			change := p.stateIntentLocked(a.UID)
 			change.created, change.deleted, change.createdEpoch = true, false, epoch
 		}
-		return
+		return revived
 	}
 	p.byUID[a.UID] = &entry{a: a, p: p}
 	if p.stateFp != "" {
@@ -409,6 +421,45 @@ func (p *Pool) upsertLocked(a *auth.Auth) {
 		change := p.stateIntentLocked(a.UID)
 		change.created, change.deleted, change.createdEpoch = true, false, epoch
 	}
+	return false
+}
+
+// reviveOnReloginLocked 处理「同一 UID 换入了不同的凭据」：账号此前被池级停用
+// （12153 session dead / 11140 账号级故障），而重登后的凭证文件被 Add 或
+// SyncToDir 重新载入——旧的停用结论绑定的是失效的 session，不该继续让账号
+// 停在「池内不可用」。
+//
+// 三个门槛缺一不可：
+//   - e.a.AccessToken != ""：启动时 load() 先用 placeholder 凭证（只有 UID）恢复
+//     state.json 里的停用状态，随后 SyncToDir 换入真实凭证。若只看「凭证变了」，
+//     每次重启都会把落盘的全部停用清掉。
+//   - CredentialRevision 不同：仅凭「已存在」不够——保活刷新、相同文件重载都
+//     可能带着新 token 进来而并不是人工重登；只有凭据实质变化才视为重登。
+//   - 内容审核标记（reviewFailReason）**不**在这里解除：它的令牌本来就是好的，
+//     重登同样不证明上游标记已解除（与 keepalive 跳过该类号的判断同源，见
+//     entry.go ReviewFailReason 注释）。它仍走显式的 /accounts/revive 入口。
+//
+// 调用方必须已持有 p.mu。
+func (p *Pool) reviveOnReloginLocked(e *entry, a *auth.Auth) bool {
+	if e == nil || a == nil || e.a == nil || !e.disabled {
+		return false
+	}
+	if e.reason == reviewFailReason {
+		return false
+	}
+	if e.a.AccessToken == "" {
+		return false // placeholder 凭证（load 恢复），不是重登
+	}
+	if e.a.CredentialRevision() == a.CredentialRevision() {
+		return false
+	}
+	e.disabled = false
+	e.reason = ""
+	e.sessionDeadFails = 0
+	e.accountFaultFails = 0
+	e.reviewFails = 0
+	p.markStateFieldsLocked(a.UID, "disabled", "reason", "session_dead_fails", "account_fault_fails", "review_fails")
+	return true
 }
 
 // hardCreditBlocksModel 报告「余额不足」的硬冷却是否应当拦住该模型。

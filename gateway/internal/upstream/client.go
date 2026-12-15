@@ -2179,6 +2179,30 @@ func (c *Client) billingMeterJSONContext(ctx context.Context, a *auth.Auth, path
 	return nil, lastErr
 }
 
+// billingMeterJSONCredit 是积分读取专用的 billing 调用：上游 5xx 失败后，对
+// global 账号做一次幂等的注册地补全探测，确认缺注册地则修复并重试一次。
+//
+// 背景：global 账号缺注册地时 billing 只给泛化 500（code=10000），报文里没有
+// region 线索，无法在错误层判定。修前这类账号在面板上永远显示「读取失败」，
+// 只能等每日保活顺手补全，新添加的号在保活前一直读不出积分。
+//
+// 只在 5xx（ErrServer）时触发，且补全本身是幂等只读探测 + 仅在缺区域时写一次
+// 账号属性；真实的上游故障会多一次 register 探测，代价可接受。
+func (c *Client) billingMeterJSONCredit(ctx context.Context, a *auth.Auth, paths []string, method string, body any) (json.RawMessage, error) {
+	data, err := c.billingMeterJSONContext(ctx, a, paths, method, body)
+	if err == nil {
+		return data, nil
+	}
+	var ue *Error
+	if !errors.As(err, &ue) || ue.Kind != ErrServer || ctx.Err() != nil {
+		return nil, err
+	}
+	if !c.repairRegionForBilling(a) {
+		return nil, err
+	}
+	return c.billingMeterJSONContext(ctx, a, paths, method, body)
+}
+
 // UserResource 查询账号当前可花费积分余额（所有套餐 CycleCapacity 聚合，负值钳 0）。
 func (c *Client) UserResource(a *auth.Auth) (remain int64, err error) {
 	remain, _, err = c.UserResourceDetailed(a, 0)
@@ -2243,7 +2267,7 @@ func (c *Client) userResourceDetailed(ctx context.Context, a *auth.Auth, soon ti
 		"PackageEndTimeRangeBegin": now.Format(packageEndLayout),
 		"PackageEndTimeRangeEnd":   now.Add(365 * 101 * 24 * time.Hour).Format(packageEndLayout),
 	}
-	data, err := c.billingMeterJSONContext(ctx, a, c.billingMeterPaths(a), http.MethodPost, body)
+	data, err := c.billingMeterJSONCredit(ctx, a, c.billingMeterPaths(a), http.MethodPost, body)
 	if err != nil {
 		return 0, CreditBuckets{}, err
 	}
@@ -2507,7 +2531,7 @@ func (c *Client) ResourceUsage(a *auth.Auth, soon time.Duration) (ResourceUsage,
 		"PackageEndTimeRangeBegin": now.Format(packageEndLayout),
 		"PackageEndTimeRangeEnd":   now.Add(365 * 101 * 24 * time.Hour).Format(packageEndLayout),
 	}
-	data, err := c.billingMeterJSON(a, c.billingMeterPaths(a), http.MethodPost, body)
+	data, err := c.billingMeterJSONCredit(context.Background(), a, c.billingMeterPaths(a), http.MethodPost, body)
 	if err != nil {
 		return ResourceUsage{}, err
 	}

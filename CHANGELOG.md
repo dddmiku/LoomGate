@@ -1,3 +1,17 @@
+## v1.1.16
+
+- 修复「重新登录成功但账号仍显示池内不可用」：同一 UID 换入**不同凭证**时自动解除
+  池级停用（12153 session dead / 11140 账号级故障）并清零连续失败计数、唤醒等名额的
+  请求；启动扫描与同凭据重载不触发（旧凭证为空或 CredentialRevision 相同），内容审核
+  标记仍需显式 /accounts/revive。新增 `internal/pool/relogin_revive_test.go`（9 用例）。
+- 修复新添加的 global 账号「读取积分失败」：billing 只回泛化 500（code=10000）时，
+  用 register 端点做一次幂等探测，确认缺注册地后补交地区并重试一次积分读取
+  （`ResourceUsage` / `UserResourceDetailed` / `...Context` 三条路径）；
+  非 global、真实 5xx、上下文已取消不触发。新增 `internal/upstream/credit_region_test.go`。
+- 修复 WB 授权成功后页面很久才变成功：前端自动检查窗口从固定 90 秒改为跟随流程
+  `expires_at`，服务端轮询退避上限从 8 秒降到 4 秒（2s→4s→4s…）。
+  生产 flows 实测多条第 86–109 秒才轮询到成功，旧窗口会提前停在「等待」界面。
+  新增 `connections-poll.test.cjs` 与 `internal/authflow/poll_backoff_test.go`。
 # Changelog
 
 ## v1.1.15

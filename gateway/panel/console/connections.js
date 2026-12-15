@@ -40,10 +40,14 @@ window.LoomConnections = (() => {
   }
 
   function show(flow){
-    clearTimeout(timer);generation++;current=flow;pollUntil=Date.now()+90000;render(flow);schedule(flow);
+    clearTimeout(timer);generation++;current=flow;render(flow);schedule(flow);
   }
   function render(f){
     clearTimeout(timer);renderRevision++;
+    // 自动检查窗口跟随流程自身的有效期（服务端 10 分钟），不再用固定 90 秒：
+    // 扫码稍慢就会在真实成功前停在「等待」界面，必须手动刷新（2026-12-15 实测
+    // 多条成功的 global 流程最后一次轮询都在 created_at 后 86–109 秒）。
+    const until=new Date(f?.expires_at).getTime();pollUntil=Number.isFinite(until)?until:Date.now()+90000;
     current=f;const link=safeURL(f.action_url),qr=safeURL(f.qr_url)||(f.provider==='workbuddy'?link:'');
     ui.openDialog(`${ui.providerName(f.provider)} · ${labels[f.status] || f.status}`,`<div class="form connection-flow"><p class="notice ${['uncertain','manual_action','failed'].includes(f.status)?'warn':''}">${esc(f.notice || labels[f.status])}</p><p class="muted small">等待截止：${esc(new Date(f.expires_at).toLocaleString('zh-CN'))}</p>${qr?'<div id="connection-qr" class="connection-qr" aria-label="官方登录二维码"></div>':''}${link?`<a class="official-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">打开官方授权页面 ↗</a>`:''}${f.input_mode!=='official'&&(f.status==='waiting_phone'||f.status==='waiting_code')?`<form id="connection-sensitive" class="form"><label>${f.status==='waiting_phone'?'国家区号与手机号':'短信验证码'}<input name="${f.status==='waiting_phone'?'phone':'code'}" type="text" inputmode="${f.status==='waiting_phone'?'tel':'numeric'}" autocomplete="off" spellcheck="false" placeholder="${f.status==='waiting_phone'?'+86 手机号':'验证码'}" required maxlength="${f.status==='waiting_phone'?64:8}"></label>${f.status==='waiting_phone'&&f.provider==='autoclaw'?`<label>邀请码（可选）<input name="invite_code" type="text" autocomplete="off" spellcheck="false" placeholder="留空使用默认邀请码" maxlength="32"></label>`:''}<button type="submit" class="primary">${f.status==='waiting_phone'?'发送一次验证码':'提交验证码'}</button></form>`:''}${f.provider==='trae'&&f.status==='waiting_authorization'?'<form id="connection-callback" class="form"><label>官方授权完成后的回调地址<input name="callback" type="text" autocomplete="off" spellcheck="false" maxlength="16384" required></label><p class="muted small">仅粘贴到此本地表单，不发送到聊天或日志。</p><button type="submit" class="primary">核验授权结果</button></form>':''}<p id="connection-progress" class="muted small" role="status"></p><p id="connection-error" class="notice error" hidden></p><div class="actions connection-actions">${f.can_verify?'<button id="connection-verify">核验账号</button>':''}${f.status==='verified'?(commitState.get(f.id)==='unknown'?'<span class="muted">保存结果未确认</span><button id="connection-retry-save" class="primary">重试保存</button>':'<span class="muted">身份已核验，正在安全保存…</span>'):''}${!terminal(f)?'<button id="connection-cancel" class="quiet">取消</button>':'<button id="connection-done" class="primary">完成</button>'}<button id="connection-refresh" class="quiet">刷新</button></div></div>`,'account-dialog connection-drawer');
     view=document.querySelector('#dialog-body .connection-flow');
@@ -100,7 +104,7 @@ window.LoomConnections = (() => {
       const f=data.flows.find(x=>x.id===id);
       if(!f||commitState.get(id)==='saved'&&f.status!=='succeeded')return;
       // 只读刷新不更换流程所有权，否则先返回的 GET 会丢弃后返回的保存回执。
-      pollUntil=Date.now()+90000;render(f);schedule(f);
+      render(f);schedule(f);
     }catch{
       if(currentRead()){const box=document.getElementById('connection-error');box.textContent='未读取到流程状态，请稍后刷新。不会重复提交登录或保存。';box.hidden=false;}
     }

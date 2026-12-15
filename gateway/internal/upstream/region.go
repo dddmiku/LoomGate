@@ -214,6 +214,13 @@ func (c *Client) CompleteRegion(a *auth.Auth) (UserArea, error) {
 	if err == nil && !needRegion {
 		return UserArea{}, nil // register 直接成功：trial 已激活，无需改账号属性
 	}
+	return c.applyRegion(a, base, needRegion)
+}
+
+// applyRegion 是 CompleteRegion 的第二步：按出口 IP 探测地区 → 补交账号属性 →
+// 再激活一次。needRegion 决定地区探测失败时是否按原错误上抛（缺区域场景没有
+// 更具体的错误可报，只能把地区探测的错误抛给调用方）。
+func (c *Client) applyRegion(a *auth.Auth, base string, needRegion bool) (UserArea, error) {
 	area, err := c.UserArea(a)
 	if err != nil {
 		if needRegion {
@@ -237,6 +244,29 @@ func (c *Client) CompleteRegion(a *auth.Auth) (UserArea, error) {
 		return area, rerr
 	}
 	return area, nil
+}
+
+// repairRegionForBilling 在积分读取失败后探测并修复 global 账号的缺注册地状态。
+//
+// 为什么需要单独入口：global 账号缺注册地时 billing 端点返回的是泛化
+// `{"code":10000,"msg":"API request failed with status code: 500"}`，
+// **不含**任何 region 线索，无法像 chat 的 14017 那样在错误报文里判定。
+// 因此这里用 register 端点做一次幂等探测（已激活号返回 success，无副作用），
+// 只有确实报「register region required」时才补交地区并再次激活。
+//
+// 返回 true 表示完成了补交，调用方据此重试一次积分读取。非 global 账号、
+// register 探测本身报错（网络/鉴权/其它上游错误）都返回 false，保持原错误。
+func (c *Client) repairRegionForBilling(a *auth.Auth) bool {
+	base := c.globalBaseFor(a)
+	if base == "" {
+		return false
+	}
+	needRegion, err := c.completeRegionOnce(a, base)
+	if err != nil || !needRegion {
+		return false
+	}
+	_, rerr := c.applyRegion(a, base, true)
+	return rerr == nil
 }
 
 // RegionRequired 判定上游 chat 错误是否是「缺注册地」形态的 14017。

@@ -17,7 +17,9 @@ import (
 	"workbuddy2api/internal/auth"
 )
 
-// Disable 永久禁用（session 死亡 / 账号级授权封禁），需人工重登后手工恢复或文件替换。
+// Disable 永久禁用（session 死亡 / 账号级授权封禁）。session 死亡与账号级授权
+// 封禁会在重登换入新凭据后被自动解除（见 reviveOnReloginLocked）；内容审核标记
+// 仍需显式 /accounts/revive 或手工恢复。
 // 经 disableLocked：置 disabled 并清冷却域（until/coolKind/softStreak/modelCooldowns），
 // 熔断器保留（熔断是连续 5xx 信号，与授权/session 正交，见 transition.go）。
 //
