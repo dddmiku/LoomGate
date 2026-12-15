@@ -344,3 +344,16 @@ tr.plan-paused td:nth-child(5),tr.plan-paused td:nth-child(6){color:var(--text)}
   .credits-toolbar{gap:10px}
   .credits-toolbar .search{margin-left:0;min-width:100%;max-width:none}
 }
+/* 账号表「活动时间」收紧：整列原先把时间、状态、模型、24h 统计、错误码、
+   查看最近请求与一行免责说明平铺成 7–8 行，撑高了整张表。改为每行语义合并、
+   免责说明进 title，仅保留必要的告警文字。 */
+.account-activity{line-height:1.45}
+.account-activity p{margin:0 0 3px}
+.account-activity p:last-child{margin-bottom:0}
+.account-activity .activity-time time{white-space:nowrap}
+.account-activity .activity-time .badge{grid-column:auto;margin:0 2px}
+.account-activity .activity-model{margin-bottom:2px}
+.account-activity .activity-model code{color:var(--muted);font-size:12px}
+.account-activity .activity-stats{color:var(--muted)}
+.account-activity .activity-foot{display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px}
+.account-activity .activity-foot button{padding:4px 6px;min-height:28px;font-size:12px}

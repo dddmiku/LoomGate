@@ -600,8 +600,23 @@
     const finished=typeof row.last_finished_at==='string'&&!row.last_finished_at.startsWith('0001-')&&Number.isFinite(Date.parse(row.last_finished_at));
     const activityTime=finished?row.last_finished_at:row.last_started_at,activityLabel=finished?'最近完成':'最近发起（结束未记录）';
     const labels={success:'成功',error:'失败',canceled:'已取消',rejected:'已拒绝'};
-    const requestStatus=row.last_request_status&&row.last_request_status!==row.last_status?'<p class="small muted">本次请求整体：'+esc(labels[row.last_request_status]||'未确认')+'</p>':'';
-    return '<div class="account-activity"><p>'+activityLabel+' <time>'+esc(date(activityTime))+'</time></p><p>'+badge(statusTone(row.last_status),labels[row.last_status]||'未确认')+(row.last_http_status?' · HTTP '+esc(row.last_http_status):'')+'</p>'+requestStatus+'<p><code class="small">'+esc(row.last_model||'未记录模型')+'</code></p><p class="small">近 24h '+number(row.attempts_24h)+' 次上游尝试 · 成功 '+number(row.success_24h)+' · 失败 '+number(row.error_24h)+' · 取消 '+number(row.canceled_24h)+'</p>'+(row.last_error_code?'<p class="small muted">'+esc(row.last_error_code)+'</p>':'')+(row.last_request_id?button('account-last-request','查看最近请求','data-request-id="'+esc(row.last_request_id)+'"','quiet compact'):'')+'<small class="muted">仅留存记录，不含余额查询'+(partial?' · 记录不完整':'')+(status==='retrying'?' · 显示上次快照，稍后重连':'')+(status==='unauthorized'?' · 登录已失效':'')+'</small></div>';
+    // 紧凑排版（2026-12-15 用户反馈「太占位置」）：原来整列平铺 7–8 行，
+    // 每行账号被撑到 ~166px。现在压成 4 行——
+    //   1) 最近完成 时间 · 徽章 状态 · HTTP 码
+    //   2) 模型
+    //   3) 24h 尝试统计（一行内联）
+    //   4) 错误码 + 整次请求结果 + 「查看最近请求」
+    // 「仅留存记录，不含余额查询」收进 title；记录不完整 / 重连 / 登录失效这类
+    // 告警仍必须可见（放第 4 行尾部，必要时换行也能接受）。
+    const overall=row.last_request_status&&row.last_request_status!==row.last_status?'整次请求'+esc(labels[row.last_request_status]||'未确认'):'';
+    const warnings=[partial?'记录不完整':'',status==='retrying'?'显示上次快照，稍后重连':'',status==='unauthorized'?'登录已失效':''].filter(Boolean);
+    const hint='仅留存记录，不含余额查询'+(warnings.length?' · '+warnings.join(' · '):'');
+    return '<div class="account-activity" title="'+esc(hint)+'">'
+      +'<p class="activity-time">'+activityLabel+' <time>'+esc(date(activityTime))+'</time> · '+badge(statusTone(row.last_status),labels[row.last_status]||'未确认')+(row.last_http_status?' <span class="muted">HTTP '+esc(row.last_http_status)+'</span>':'')+'</p>'
+      +'<p class="activity-model"><code class="small">'+esc(row.last_model||'未记录模型')+'</code></p>'
+      +'<p class="small activity-stats">近 24h '+number(row.attempts_24h)+' 次上游尝试 · 成功 '+number(row.success_24h)+' · 失败 '+number(row.error_24h)+' · 取消 '+number(row.canceled_24h)+'</p>'
+      +'<p class="activity-foot">'+(row.last_error_code||overall?'<span class="small muted">'+[row.last_error_code?esc(row.last_error_code):'',overall].filter(Boolean).join(' · ')+'</span>':'')+(row.last_request_id?button('account-last-request','查看最近请求','data-request-id="'+esc(row.last_request_id)+'"','quiet compact'):'')+(warnings.length?'<span class="small muted">'+esc(warnings.join(' · '))+'</span>':'')+'</p>'
+      +'</div>';
   }
   function limitNotices(pool){
     if(!pool?.rateLimitedModels?.length)return '';
