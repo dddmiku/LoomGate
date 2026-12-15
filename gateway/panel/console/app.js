@@ -60,6 +60,11 @@
   const options = (rows, value) => rows.map(([id,name]) => `<option value="${esc(id)}" ${id===value?'selected':''}>${esc(name)}</option>`).join('');
   const providerName = id => state.providers?.find(p=>p.id===id)?.name || id;
   const creditIsPending=c=>Boolean(c?.pending||c?.error_code==='credit_pending');
+  // 已停用的账号本来就不参与服务：它查不到余额不是「未知/失败」，而是「已停用未查询」。
+  // 停用有两种来源：文件层 .disabled（enabled=false / disabled=true）与池级 disabled。
+  // 已经读到的余额照常计入（和首页同一份口径），只是不再把「没查到」记成失败。
+  const creditSkipLabel=a=>a.enabled===false||a.disabled===true?'已停用':a.pool?.disabled===true?'池内不可用':'';
+  const creditSkipped=a=>Boolean(creditSkipLabel(a));
   // 旧版快照只有错误码。仅临期查询失败时，仍可统计钱包余额（包括 0）。
   function currentCredit(c){
     if(!c||c.stale||creditIsPending(c))return null;
@@ -74,15 +79,15 @@
     for(const [id,label] of legacy){
       const accounts=(st?.accounts||[]).filter(a=>{const provider=String(a.provider||'').toLowerCase();if((provider&&provider!==id)||/doubao/i.test(a.domain||''))return false;return id==='trae'?(a.realm==='trae'||/trae/i.test(a.domain||'')):(a.realm==='cn'||a.realm==='global'||(!a.realm&&!/trae/i.test(a.domain||'')));});
       if(!accounts.length) continue;
-      let remain=0,expiring=0,ok=0,expiringOK=0,failed=0;
+      let remain=0,expiring=0,ok=0,expiringOK=0,failed=0,skipped=0;
       for(const a of accounts){
         const c=currentCredit(a.credits);
-        if(!c){if(a.credits&&!creditIsPending(a.credits))failed++;continue;}
+        if(!c){if(creditSkipped(a))skipped++;else if(a.credits&&!creditIsPending(a.credits))failed++;continue;}
         if(!Number.isFinite(c.remain))continue;
         remain+=c.remain;ok++;
         if(Number.isFinite(c.expiring)){expiring+=c.expiring;expiringOK++;}
       }
-      rows.push({id,label,remain:ok?remain:null,expiring:expiringOK?expiring:null,accounts:accounts.length,ok,failed,unknown:accounts.length-ok-failed,complete:ok===accounts.length,expiringComplete:expiringOK===accounts.length});
+      rows.push({id,label,remain:ok?remain:null,expiring:expiringOK?expiring:null,accounts:accounts.length,ok,failed,skipped,unknown:Math.max(0,accounts.length-ok-failed-skipped),complete:ok===accounts.length,expiringComplete:expiringOK===accounts.length});
     }
     for(const p of (state.providers||[])){
       if(p.id!=='autoclaw') continue;
@@ -96,7 +101,7 @@
     if(!rows.length)return `<div class="ov-empty">${pendingLegacy||pendingAuto?'查询中':'暂无积分数据'}</div>`;
     return `<div class="provider-credit-list">${rows.map(c=>{
       const pending=c.id==='autoclaw'?pendingAuto:pendingLegacy;
-      return `<div class="ov-realm provider-credit" data-credit-provider="${esc(c.id)}"><span>${esc(c.label)}<small>${c.ok}/${c.accounts} 个账号已读取${c.failed?` · ${c.failed} 失败`:''}${c.unknown?` · ${c.unknown} ${pending?'查询中':'未知'}`:''}</small></span><b>余额 ${creditAmount(c.remain,c.complete)} <em>· 临期 ${creditAmount(c.expiring,c.expiringComplete)}</em></b></div>`;
+      return `<div class="ov-realm provider-credit" data-credit-provider="${esc(c.id)}"><span>${esc(c.label)}<small>${c.ok}/${c.accounts} 个账号已读取${c.skipped?` · ${c.skipped} 个已停用未查询`:''}${c.failed?` · ${c.failed} 失败`:''}${c.unknown?` · ${c.unknown} ${pending?'查询中':'未知'}`:''}</small></span><b>余额 ${creditAmount(c.remain,c.complete)} <em>· 临期 ${creditAmount(c.expiring,c.expiringComplete)}</em></b></div>`;
     }).join('')}</div>`;
   }
   function scheduleCreditReadback(isCurrent,read,paint){
@@ -116,10 +121,11 @@
   }
   function accountCreditSummary(rows,querying=true){
     if(!rows.length) return '';
-    let remain=0,expiring=0,ok=0,expiringKnown=0,pending=0,failed=0,unknown=0;
+    let remain=0,expiring=0,ok=0,expiringKnown=0,pending=0,failed=0,unknown=0,skipped=0;
     for(const a of rows){
       const c=currentCredit(a.credits);
       if(Number.isFinite(c?.remain)){ok++;remain+=c.remain;if(Number.isFinite(c.expiring)){expiringKnown++;expiring+=c.expiring;}}
+      else if(creditSkipped(a)) skipped++;
       else if(creditIsPending(a.credits)&&querying) pending++;
       else if(creditIsPending(a.credits)) unknown++;
       else if(a.credits&&!c) failed++;
@@ -129,11 +135,13 @@
     const balance=ok?`${partial?'≥ ':''}${number(remain)}`:'—';
     const expiringText=expiringKnown?`${expiringKnown<rows.length?'≥ ':''}${number(expiring)}`:'—';
     const expiringUnknown=ok-expiringKnown;
-    const status=failed||pending||unknown||expiringUnknown?`${ok}/${rows.length} 个账号已读取${failed?` · ${failed} 失败`:''}${pending?` · ${pending} 查询中`:''}${unknown?` · ${unknown} 未知`:''}${expiringUnknown?` · ${expiringUnknown} 个临期额未返回`:''}`:'全部账号已读取';
+    const status=skipped||failed||pending||unknown||expiringUnknown?`${ok}/${rows.length} 个账号已读取${skipped?` · ${skipped} 个已停用未查询`:''}${failed?` · ${failed} 失败`:''}${pending?` · ${pending} 查询中`:''}${unknown?` · ${unknown} 未知`:''}${expiringUnknown?` · ${expiringUnknown} 个临期额未返回`:''}`:'全部账号已读取';
     return `<section class="ov-panel account-credit-summary"><div class="ov-ph"><h2>当前服务积分</h2><span>${esc(status)}</span></div><div class="ov-cells"><div><span>总余额${partial?'（已知下限）':''}</span><b>${balance}</b></div><div><span>即将过期${expiringKnown<rows.length?'（已知下限）':''}</span><b class="${expiring?'warn':''}">${expiringText}</b></div><div><span>已读取账号</span><b>${ok} / ${rows.length}</b></div><div><span>未知 / 失败</span><b>${unknown+pending+failed+expiringUnknown}</b></div></div></section>`;
   }
-  function accountCreditCell(credit,querying){
+  function accountCreditCell(credit,querying,skipped=''){
     const current=currentCredit(credit);
+    // 已停用的账号不在服务里：没有余额快照时说明它没被查询，而不是显示成「读取失败」。
+    if(skipped&&!current)return `<span class="muted">${esc(skipped)}，未查询</span>`;
     const hasBalance=Number.isFinite(current?.remain);
     if(!current&&Number.isFinite(credit?.remain)){
       const status=creditIsPending(credit)?(querying?'查询中':'未读取'):'刷新失败';
@@ -440,7 +448,7 @@
     const credits=new Map(providerCreditRows(null).map(row=>[row.id,row]));
     $('#view').innerHTML=heading(button('reload','同步服务','','quiet'))+`<div class="service-list">${state.providers.map(p=>{
       const c=credits.get(p.id);
-      const credit=c?.accounts?`<div class="provider-credit-inline"><b>${creditAmount(c.remain,c.complete)}</b><span>余额 · 临期 ${creditAmount(c.expiring,c.expiringComplete)}</span><small>${c.ok}/${c.accounts} 个账号已读取${c.unknown?` · ${c.unknown} 未知`:''}${c.failed?` · ${c.failed} 失败`:''}</small></div>`:'';
+      const credit=c?.accounts?`<div class="provider-credit-inline"><b>${creditAmount(c.remain,c.complete)}</b><span>余额 · 临期 ${creditAmount(c.expiring,c.expiringComplete)}</span><small>${c.ok}/${c.accounts} 个账号已读取${c.skipped?` · ${c.skipped} 个已停用未查询`:''}${c.unknown?` · ${c.unknown} 未知`:''}${c.failed?` · ${c.failed} 失败`:''}</small></div>`:'';
       return `<article class="service-entry" data-provider="${esc(p.id)}"><div><h2>${esc(p.name)}</h2><p>${p.catalog_scope==='account'?'目录随账号变化':'服务级模型目录'}</p></div><div><dl><div><dt>已连接账号</dt><dd>${p.accounts.total}</dd></div><div><dt>已启用</dt><dd>${p.accounts.enabled}</dd></div></dl>${credit}<p>${p.inference_available?'消息推理已接入。请求仍受账号余额和上游可用性限制。':'模型目录可读取；此服务的消息转发尚未接通。'}</p>${p.error_code?notice(errorLabels[p.error_code]||'服务状态读取失败','error'):''}</div><div class="actions">${button('provider-accounts','查看账号',`data-provider="${esc(p.id)}"`,'quiet')}</div></article>`;
     }).join('')}</div>`;
   }
@@ -464,6 +472,35 @@
     }
     return status+limitNotices(pool);
   }
+  // 「可用」只看账号本身能不能被池子选中：文件启用、凭证可解析、池内健康。
+  // 积分余额与模型级限流是「这个号此刻能调哪些模型」，不让账号从可用变为不可用
+  // （Changelog v3.11.1 口径）——但模型级限流会参与「解除限流时间」排序。
+  function accountUsable(a){
+    return a.enabled!==false&&a.parsable!==false&&(!a.pool||Boolean(a.pool.inPool&&!a.pool.cooling&&!a.pool.disabled));
+  }
+  // 限流解除时间：账号级冷却的 until 与模型级限流台账里最早的 until（kind=unavailable
+  // 的 11102「上游无此模型」是本地退避，不是限流，不参与排序）。
+  function accountLimitUntil(a){
+    const pool=a.pool;if(!pool)return null;
+    const stamps=[];
+    const add=v=>{
+      if(v===null||v===undefined)return;
+      let t;if(typeof v==='number')t=v;else{const s=String(v);if(!s||s.startsWith('0001-'))return;t=Date.parse(s);}
+      if(Number.isFinite(t)&&t>0)stamps.push(t);
+    };
+    if(pool.cooling)add(pool.until);
+    for(const m of pool.rateLimitedModels||[]){if(m.kind==='unavailable')continue;add(m.until??m.resetAt);}
+    if(!stamps.length&&pool.cooling){const n=Number(pool.coolRemaining);if(Number.isFinite(n)&&n>0)stamps.push(Date.now()+n*1000);}
+    return stamps.length?Math.min(...stamps):null;
+  }
+  // 没限流的排最前；有限流的按最早解除时间升序（越早恢复越靠前），同时间保持原顺序。
+  function sortAccountRows(rows,sort='limit'){
+    if(sort==='name')return rows.slice().sort((x,y)=>String(x.nickname||x.id).localeCompare(String(y.nickname||y.id),'zh-CN'));
+    return rows.map((row,index)=>({row,index,until:accountLimitUntil(row)})).sort((x,y)=>{
+      if(x.until===null||y.until===null)return x.until===y.until?x.index-y.index:(x.until===null?-1:1);
+      return x.until-y.until||x.index-y.index;
+    }).map(item=>item.row);
+  }
   async function accounts() {
     const selected=state.accountProvider || state.providers[0]?.id || '';
     state.accountProvider=selected;
@@ -471,8 +508,8 @@
     state.accountActivity=new Map();state.accountActivityStatus='loading';state.accountActivityPartial=false;
     const showsCredits=['workbuddy','trae','autoclaw'].includes(selected);
     installViewContent(heading((showsCredits?button('reload','刷新积分','','quiet'):'')+button('connect-account','添加账号','','primary'))+
-      `<div class="context-bar scope-toolbar">${providerFilter('account-provider',selected)}<label class="search"><span class="sr-only">搜索昵称或账号标识</span><input id="account-search" placeholder="搜索昵称或账号标识"></label><div id="account-realm" class="realm-filter" role="group" aria-label="区域筛选"></div></div><div id="account-credit-summary"></div><div id="account-list" class="loading">正在读取账号…</div>`);
-    bindProviderFilter('account-provider',value=>{state.accountProvider=value;state.accountRealm='';});
+      `<div class="context-bar scope-toolbar">${providerFilter('account-provider',selected)}<label class="search"><span class="sr-only">搜索昵称或账号标识</span><input id="account-search" placeholder="搜索昵称或账号标识"></label><div id="account-realm" class="realm-filter" role="group" aria-label="区域筛选"></div><div id="account-usable" class="realm-filter" role="group" aria-label="按可用性筛选"></div><label class="account-sort">排序<select id="account-sort"><option value="limit">解除限流时间</option><option value="name">昵称</option></select></label></div><div id="account-credit-summary"></div><div id="account-list" class="loading">正在读取账号…</div>`);
+    bindProviderFilter('account-provider',value=>{state.accountProvider=value;state.accountRealm='';state.accountUsable='';});
     let snapshot;
     const rows=await accountsFor(selected,undefined,data=>{snapshot=data;});if(generation!==state.version)return;
     const pending=()=>selected==='autoclaw'?rows.some(a=>creditIsPending(a.credits)):Boolean(snapshot?.creditPending);
@@ -494,18 +531,33 @@
         state.accountRealm=t.dataset.realmChoice;drawRealms();draw();
       };
     };
+    const usableBar=$('#account-usable');
+    const drawUsable=()=>{
+      const realm=selected==='workbuddy'?(state.accountRealm||''):'';
+      const scope=rows.filter(a=>!realm||a.realm===realm);
+      const usable=scope.filter(accountUsable).length;
+      usableBar.innerHTML=[['','全部',scope.length],['usable','可用',usable],['unusable','不可用',scope.length-usable]]
+        .map(([id,label,n])=>`<button type="button" data-usable-choice="${id}" aria-pressed="${(state.accountUsable||'')===id}">${label}<small>${n}</small></button>`).join('');
+      usableBar.onclick=e=>{
+        const t=e.target.closest('[data-usable-choice]');if(!t||t.getAttribute('aria-pressed')==='true')return;
+        state.accountUsable=t.dataset.usableChoice;draw();
+      };
+    };
     const draw=()=>{
       if(generation!==state.version)return;
       const query=$('#account-search').value.toLowerCase();
       const realm=selected==='workbuddy'?(state.accountRealm||''):'';
-      const list=rows.filter(a=>(!realm||a.realm===realm)&&(a.id+' '+(a.nickname||'')+' '+(a.mobile||'')+' '+(a.enterpriseId||'')).toLowerCase().includes(query));
+      const usable=state.accountUsable||'';
+      drawUsable();
+      const list=sortAccountRows(rows.filter(a=>(!realm||a.realm===realm)&&(!usable||(accountUsable(a)===(usable==='usable')))&&(a.id+' '+(a.nickname||'')+' '+(a.mobile||'')+' '+(a.enterpriseId||'')).toLowerCase().includes(query)),state.accountSort||'limit');
+      const deletable=state.providers.find(p=>p.id===selected)?.catalog_scope!=='account';
       $('#account-list').className='account-directory';
       $('#account-list').innerHTML=list.length?table(['账号','状态与限流','积分与过期','活动时间','操作'],list.map(a=>{
         const credit=a.credits;
         const status=`<div data-account-status>${accountStatus(a)}</div>`;
-        const balance=showsCredits?`<div data-credit-account="${esc(a.id)}">${accountCreditCell(credit,querying)}</div>`:'<span class="muted">—</span>';
-        return [`<strong class="account-name">${esc(a.nickname||a.mobile||'未提供昵称')}</strong>${a.nickname&&a.mobile?`<p class="account-mobile">${esc(a.mobile)}</p>`:''}<p>${esc({cn:'WorkBuddy 国内版',global:'WorkBuddy 国际版',trae:'Trae'}[a.realm]||providerName(selected))}</p><details class="account-id"><summary>账号标识</summary><code>${esc(a.id)}</code>${a.enterpriseId?`<p class="muted small">企业：<code>${esc(a.enterpriseId)}</code></p>`:''}${a.botId?`<p class="muted small">官方 Bot：<code>${esc(a.botId)}</code></p>`:''}${a.verifiedAt?`<p class="muted small">核验于 ${esc(date(a.verifiedAt))}</p>`:''}</details>`,status,balance,accountActivityCell(a),`<div class="actions">${button('toggle-account',a.enabled?'停用':'启用',`data-provider="${esc(selected)}" data-index="${rows.indexOf(a)}"`,'compact')}${button('reconnect-account','重新登录',`data-provider="${esc(selected)}" data-account="${esc(a.id)}" data-realm="${esc(a.realm||'')}"`,'quiet compact')}</div>`];
-      })):empty(query?'没有匹配的账号':realm?'该区域下没有账号':'尚未接入账号',query?'试试其他昵称或账号标识。':(realm?'可切换区域查看全部账号。':'接入账号后在这里查看状态、限流与积分过期。'));
+        const balance=showsCredits?`<div data-credit-account="${esc(a.id)}">${accountCreditCell(credit,querying,creditSkipLabel(a))}</div>`:'<span class="muted">—</span>';
+        return [`<strong class="account-name">${esc(a.nickname||a.mobile||'未提供昵称')}</strong>${a.nickname&&a.mobile?`<p class="account-mobile">${esc(a.mobile)}</p>`:''}<p>${esc({cn:'WorkBuddy 国内版',global:'WorkBuddy 国际版',trae:'Trae'}[a.realm]||providerName(selected))}</p><details class="account-id"><summary>账号标识</summary><code>${esc(a.id)}</code>${a.enterpriseId?`<p class="muted small">企业：<code>${esc(a.enterpriseId)}</code></p>`:''}${a.botId?`<p class="muted small">官方 Bot：<code>${esc(a.botId)}</code></p>`:''}${a.verifiedAt?`<p class="muted small">核验于 ${esc(date(a.verifiedAt))}</p>`:''}</details>`,status,balance,accountActivityCell(a),`<div class="actions">${button('toggle-account',a.enabled?'停用':'启用',`data-provider="${esc(selected)}" data-index="${rows.indexOf(a)}"`,'compact')}${button('reconnect-account','重新登录',`data-provider="${esc(selected)}" data-account="${esc(a.id)}" data-realm="${esc(a.realm||'')}"`,'quiet compact')}${deletable?button('delete-account','删除',`data-provider="${esc(selected)}" data-index="${rows.indexOf(a)}"`,'quiet compact'):''}</div>`];
+      })):empty(query?'没有匹配的账号':usable?'当前筛选下没有账号':realm?'该区域下没有账号':'尚未接入账号',query?'试试其他昵称或账号标识。':(usable?'可切换可用性筛选查看全部账号。':(realm?'可切换区域查看全部账号。':'接入账号后在这里查看状态、限流与积分过期。')));
     };
     drawRealms();draw();
     const paintActivity=()=>{
@@ -519,6 +571,11 @@
       apply:data=>{if(!Array.isArray(data.items))throw new APIError('request_failed',503);state.accountActivity=new Map(data.items.map(row=>[row.account_id,row]));state.accountActivityPartial=!!data.partial;state.accountActivityStatus='live';paintActivity();},
       status:value=>{state.accountActivityStatus=value;paintActivity();}});
     $('#account-search').addEventListener('input',draw);
+    const sortSelect=$('#account-sort');
+    if(sortSelect){
+      sortSelect.value=state.accountSort||'limit';
+      sortSelect.onchange=e=>{state.accountSort=e.target.value;draw();};
+    }
     if(querying)scheduleCreditReadback(()=>generation===state.version&&state.route==='accounts'&&state.accountProvider===selected,
       async()=>{let nextSnapshot;const nextRows=await accountsFor(selected,undefined,data=>{nextSnapshot=data;});return {nextRows,nextSnapshot};},(result,canRetry)=>{
         if(result){
@@ -529,7 +586,7 @@
         querying=Boolean(result)&&canRetry&&pending();
         drawCreditSummary();
         const byID=new Map(rows.map(a=>[a.id,a.credits]));
-        $('#account-list').querySelectorAll('[data-credit-account]').forEach(cell=>{cell.innerHTML=accountCreditCell(byID.get(cell.dataset.creditAccount),querying);});
+        $('#account-list').querySelectorAll('[data-credit-account]').forEach(cell=>{const row=rows.find(a=>a.id===cell.dataset.creditAccount);cell.innerHTML=accountCreditCell(byID.get(cell.dataset.creditAccount),querying,row?creditSkipLabel(row):'');});
         return querying;
       });
   }
@@ -2121,6 +2178,24 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
           }
           if(form.isConnected&&$('#dialog').open){closeDialog();if(row?.isConnected)element.focus({preventScroll:true});}
           toast('账号状态已从服务端核验。');
+        });
+      };return;
+    }
+    if(name==='delete-account'){
+      const a=state.accountRows[index],provider=element.dataset.provider,generation=state.version;
+      if(!a)return;
+      const accountID=a.id;
+      // 删除是文件层的「移入回收目录」，不是把文件销毁：回收件在 auths-trash 里，
+      // 需要时还能手动恢复，所以按这个事实给用户确认，而不是写成「不可恢复」。
+      openDialog('删除账号',`<form id="account-delete-form" class="form"><p>账号 <code>${esc(accountID)}</code></p><p class="muted">删除后该账号立即从账号池移除，不再参与目录读取与任务。凭据文件会移入回收目录（auths-trash），可在服务器上手动恢复。</p><label class="check"><input type="checkbox" required>我确认要删除这个账号</label><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','返回')}<button type="submit" class="primary">确认删除</button></div></form>`);
+      const form=$('#account-delete-form');
+      form.onsubmit=e=>{
+        e.preventDefault();
+        mutate('account-delete','account/delete',{uid:accountID},async data=>{
+          state.providersDirty=true;
+          closeDialog();
+          toast(typeof data?.message==='string'&&data.message?data.message:'账号已删除，并移入回收目录。');
+          if(generation===state.version)await reload();
         });
       };return;
     }

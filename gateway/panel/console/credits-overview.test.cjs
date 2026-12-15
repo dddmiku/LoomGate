@@ -26,7 +26,7 @@ function consoleCredits({route = 'overview', providers = [], accounts = [], next
     async accountsFor(provider, _, onSnapshot) { reads.push('accounts:'+provider); onSnapshot({}); return currentAccounts.map(a=>({...a})); },
   };
   vm.createContext(context);
-  const code = [fn('  const creditIsPending', '  function providerFilter'), fn('  async function providers(', '  function createReadMonitor('), fn('  const num =', '  async function services('), fn('  async function accounts()', '  // 模型限流与积分过期必须常显'),fn('  function accountActivityCell(', '  function limitNotices(')].join('\n');
+  const code = [fn('  const creditIsPending', '  function providerFilter'), fn('  async function providers(', '  function createReadMonitor('), fn('  const num =', '  async function services('), fn('  function accountUsable(', '  async function accounts()'), fn('  async function accounts()', '  // 模型限流与积分过期必须常显'),fn('  function accountActivityCell(', '  function limitNotices(')].join('\n');
   vm.runInContext(code + '\nthis.renderOverview = overview; this.renderAccounts = accounts; this.readback = scheduleCreditReadback;', context);
   return {context, reads, timers, state, elementFor, setAccounts(rows) {currentAccounts = rows;}};
 }
