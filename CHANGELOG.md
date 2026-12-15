@@ -1,5 +1,14 @@
 ﻿# Changelog
 
+## v1.1.14
+
+- 修复 11140 冻结档下账号永远不被禁用的问题：`pool.freeze_on_account_fault=true` 时，
+  非流式路径命中 11140 会直接透传上游原文并 return，跳过了 `applyErrorPolicy` 里的
+  `NoteAccountFault` 连续计数，导致 `accountFaultFails` 永远不涨、账号永远进不了禁用阈值。
+  现在显式调用 `NoteAccountFault`（连续 2 次即禁用）并 `fail()` 解绑会话粘性，
+  下一次请求选号自动跳过该账号，实现「禁用后自动切号」。
+- 单次 11140 冻结行为不变（当次请求仍原样透传 11140，不换号）。
+
 ## v1.1.13
 
 - 按 2026-12-15 双端最新客户端（CN WorkBuddy 5.13.1 / global WorkBuddy AI 5.12.5）源码重定出站头基线。

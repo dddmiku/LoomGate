@@ -2346,9 +2346,17 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				uidLog := logfmt.UID8(acct.UID)
 				log.Printf("WARN: [服务] 上游 11140 账号级封禁 — 已按配置冻结换号 uid=%s 模型=%s status=%d；上游原文透传给调用方",
 					uidLog, bareModel, status)
-				// 仍然记账：这个号确实坏了，不该被后续请求反复选中。
-				h.applyErrorPolicy(acct.UID, kind, string(respBody), bareModel)
-				releaseHeld()
+				// 连续计数必须真的累加：达到 NoteAccountFault 阈值才把这个号硬禁用。
+				// 之前这里调用 applyErrorPolicy 后直接 return，而定值规则要求「连续」计数，
+				// 单次冻结不落盘也不累计 accountFaultFails —— 结果封禁号永远停不下来，
+				// 每个后续请求都要重新命中它一次。这里显式计数，禁用后 fail 解绑粘性，
+				// 后续请求选号会直接跳过它（等价于「禁用后自动切号」）。
+				if h.cfg.Pool.NoteAccountFault(acct.UID) {
+					log.Printf("WARN: [服务] 上游 11140 连续命中 — disabling account uid=%s reason=account_fault model=%s",
+						uidLog, bareModel)
+				}
+				h.cfg.Pool.NoteTransientError(acct.UID)
+				fail(acct.UID)
 				// error-passthrough：code/msg/requestId 原样交给调用方，便于抓包比对；
 				// 仅抹掉可能回显的令牌/密钥形态，不改其余原文。
 				writeOpenAIError(w, http.StatusBadRequest, "upstream_account_fault", upstream.RedactUpstreamDetail(string(respBody)))

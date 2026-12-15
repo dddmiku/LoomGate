@@ -18,8 +18,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"workbuddy2api/internal/auth"
+	"workbuddy2api/internal/pool"
 	"workbuddy2api/internal/upstream"
 )
 
@@ -140,5 +142,54 @@ func TestFreezeDoesNotBlock14017(t *testing.T) {
 	}
 	if strings.Contains(recorder.Body.String(), "upstream_account_fault") {
 		t.Fatalf("14017 不该返回冻结专属错误码: %s", recorder.Body.String())
+	}
+}
+
+// 冻结档下的 11140 必须真的把账号累计到禁用阈值，否则封禁号永远停不下来：
+// 每个后续请求都会重新选中它、再冻结一次，永远换不到健康号。
+func TestFreezeOnAccountFaultEventuallyDisablesAndRotatesAway(t *testing.T) {
+	const uid = "u1"
+	p := testPoolWith(
+		&auth.Auth{UID: uid, AccessToken: "at1", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "u2", AccessToken: "at2", ExpiresAt: 9999999999},
+	)
+	// 账号级 CoolSoft 已取消（2026-10-18），改用硬冷却把 u2 暂时摘出池子，
+	// 确保前几次一定打到 u1。
+	p.Cooldown("u2", pool.CoolHard, 10*time.Minute, "test pin")
+	attempts := 0
+	up := newFakeUpstream(t, func(authorization string) (int, string, bool) {
+		attempts++
+		return http.StatusForbidden, accountFaultBody, false
+	})
+	h := NewHandler(Config{
+		Pool: p, Upstream: up,
+		MaxSoftRotations: 6, MaxRotate: 6,
+		FreezeOnAccountFault: true,
+	})
+
+	threshold := pool.AccountFaultThreshold()
+	for i := 0; i < threshold; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+			strings.NewReader(`{"model":"cn:deepseek-v4.1-flash","stream":true,`+
+				`"messages":[{"role":"system","content":"hi"},{"role":"user","content":"hi"}]}`)))
+	}
+	if attempts != threshold {
+		t.Fatalf("冻结档每次只应打一次上游，实际 %d 次（阈值 %d）", attempts, threshold)
+	}
+	st, ok := p.Status(uid)
+	if !ok || !st.Disabled {
+		t.Fatalf("连续 %d 次 11140 后账号应被禁用，实际 disabled=%v", threshold, ok && st.Disabled)
+	}
+	// 禁用后自动切号：下一次请求必须不再选中 u1，改为 u2。
+	// 用短冷却让 u2 在禁用生效后自动回到候选集（10 分钟太长，测试等不起）。
+	p.Cooldown("u2", pool.CoolHard, 0, "")
+	before := attempts
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"cn:deepseek-v4.1-flash","stream":true,`+
+			`"messages":[{"role":"system","content":"hi"},{"role":"user","content":"hi"}]}`)))
+	if attempts != before+1 {
+		t.Fatalf("禁用后应只重试一次（打 u2），实际新增 %d 次", attempts-before)
 	}
 }
