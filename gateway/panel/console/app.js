@@ -308,7 +308,7 @@
       marker.innerHTML=notice(e instanceof APIError?e.message:'读取失败，请关闭后重新打开。','error')+button('close','关闭');
     }
   }
-  async function mutate(key,path,body,after,sourceControl,{allowNotOK=false,isCurrent=()=>true}={}) {
+  async function mutate(key,path,body,after,sourceControl,{allowNotOK=false,isCurrent=()=>true,quiet=false}={}) {
     if(state.pending.has(key))return;
     state.pending.add(key);
     const dialog=$('#dialog'), owner=state.taskLogGeneration;
@@ -321,6 +321,7 @@
       await after(data);
     }catch(e){
       if(!isCurrent())return;
+      if(quiet)return;
       const rejected=e instanceof APIError&&e.status<500&&e.status!==408;
       if(key==='run'&&rejected)sessionStorage.removeItem('loomgate.unconfirmedRun');
       if(key==='run')paintTaskGuard();
@@ -1479,6 +1480,51 @@
       }
     }
   }
+  // 进入设置页时若「迁移与更新」卡片仍显示「未检查」，就自动读取一次远端发布；
+  // 手动「检查更新」按钮保留，用于失败后重试或在已有结果时主动复查。
+  function updateNeedsAutoCheck(update){
+    if(!update||update.ok===false)return false;
+    return updateView(update).badgeText==='未检查';
+  }
+  async function checkUpdateNow(card,generation,{control=null,manual=true}={}){
+    if(state.pending.has('update-check'))return;
+    if(generation!==state.version||state.route!=='settings'||!card?.isConnected||$('#setting-update')!==card)return;
+    // 已有更新任务或本地未确认的更新意图时只回读，不重复提交检查。
+    if(state.pending.has('runtime-update')||readUpdateIntent()||updateTransitioning(card._updateSnapshot?.status)){
+      if(manual)await readUpdateStatus(card,generation);
+      return;
+    }
+    const applying=$('[data-action="update-apply"]',card);
+    if(applying)applying.hidden=true;
+    const checking=$('[data-action="update-check"]',card);
+    if(control)control.disabled=true;else if(checking)checking.disabled=true;
+    if(!manual)updateActionNotice(card,'正在自动检查更新，稍候显示结果…','');
+    let received=null;
+    try{await mutate('update-check','update/check',{},async data=>{
+      if(!card?.isConnected||generation!==state.version)return;
+      if(!data.status&&data.ok!==false)throw new APIError('request_failed',502);
+      received=data;
+      if(card?.isConnected)paintUpdateCard(card,data);
+      if(data.ok===false){
+        if(manual)throw new APIError('request_failed',400,typeof data.message==='string'?data.message:'更新检查失败。');
+        return;
+      }
+      if(manual)toast('已检查更新。');
+    },control,{allowNotOK:true,quiet:!manual,isCurrent:()=>card?.isConnected&&generation===state.version});}
+    finally{
+      const active=$('#setting-update');
+      if(active?.isConnected&&state.route==='settings'){
+        if(active===card&&generation===state.version){
+          if(received)paintUpdateCard(card,received);
+          else{
+            paintUpdateCard(card,card._updateSnapshot);
+            if(!manual&&updateNeedsAutoCheck(card._updateSnapshot))updateActionNotice(card,'自动检查更新未完成；可点击「检查更新」重试。');
+          }
+        }
+        else await readUpdateStatus(active,state.version);
+      }
+    }
+  }
   function paintLoopSetting(card,stopOnly,error='') {
     const known=typeof stopOnly==='boolean', control=$('[data-action="loop-toggle"]',card);
     $('h3',card).textContent=!known?'状态未读取':stopOnly?'命中即停止':'命中后自动重发';
@@ -1585,8 +1631,10 @@
     </div>`);
     paintLoopSetting($('#setting-loop'),loop.value?.stop_only,loop.reason?.message);
     paintBodyLimit($('#setting-body-limit'),bodyLimit.value,bodyLimit.reason?.message);
-    paintUpdateCard($('#setting-update'),update.value,update.reason?.message);
-    if(readUpdateIntent()||updateTransitioning(update.value?.status))state.poll=setTimeout(()=>readUpdateStatus($('#setting-update'),generation),1000);
+    const updateCard=$('#setting-update');
+    paintUpdateCard(updateCard,update.value,update.reason?.message);
+    if(readUpdateIntent()||updateTransitioning(update.value?.status))state.poll=setTimeout(()=>readUpdateStatus(updateCard,generation),1000);
+    else if(updateNeedsAutoCheck(update.value))void checkUpdateNow(updateCard,generation,{manual:false});
   }
   // 0 在服务端是「不限」的显式语义（keylimit：>0 才生效）。直接打印
   // "0/分 · 并发 0" 会被读成「一个请求都不放行」，与真实行为相反。
@@ -2256,30 +2304,7 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
       },element);return;
     }
     if(name==='update-apply'){await applyRuntimeUpdate();return;}
-    if(name==='update-check'){
-      if(state.pending.has('update-check'))return;
-      const card=element.closest('#setting-update'),generation=state.version;
-      // Reuse the only check control for read-only progress of an existing job.
-      if(state.pending.has('runtime-update')||readUpdateIntent()||updateTransitioning(card?._updateSnapshot?.status)){await readUpdateStatus(card,generation);return;}
-      $('[data-action=update-apply]',card).hidden=true;
-      element.disabled=true;
-      let received=null;
-      try{await mutate('update-check','update/check',{},async data=>{
-        if(!card?.isConnected||generation!==state.version)return;
-        if(!data.status&&data.ok!==false)throw new APIError('request_failed',502);
-        received=data;
-        if(card?.isConnected)paintUpdateCard(card,data);
-        if(data.ok===false)throw new APIError('request_failed',400,typeof data.message==='string'?data.message:'更新检查失败。');
-        toast('已检查更新。');
-      },element,{allowNotOK:true,isCurrent:()=>card?.isConnected&&generation===state.version});}
-      finally{
-        const active=$('#setting-update');
-        if(active?.isConnected&&state.route==='settings'){
-          if(active===card&&generation===state.version&&received)paintUpdateCard(card,received);
-          else await readUpdateStatus(active,state.version);
-        }
-      }return;
-    }
+    if(name==='update-check'){await checkUpdateNow(element.closest('#setting-update'),state.version,{control:element,manual:true});return;}
     if(name==='key-new'){await keyNewDialog();return;}
     if(name==='key-edit'){await keyEditDialog(element.dataset.id);return;}
     if(name==='key-copy'){

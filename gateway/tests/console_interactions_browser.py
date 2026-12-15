@@ -1282,6 +1282,55 @@ def update_zero_time_is_unchecked(browser, base):
         f.close()
 
 
+def update_unchecked_auto_checks_on_settings(browser, base, failure=False):
+    f = Fixture(browser, base)
+    try:
+        unchecked = {'ok': True, 'status': {'enabled': True, 'visibility': 'public', 'unavailable_reason': '',
+            'state': 'idle', 'current': 'v1.0.0', 'repo': 'fixture-owner/fixture-product',
+            'signature_verification': True, 'checked_at': '0001-01-01T00:00:00Z'}}
+        ready = {'ok': True, 'status': {'enabled': True, 'visibility': 'public', 'unavailable_reason': '',
+            'state': 'idle', 'current': 'v1.0.0', 'repo': 'fixture-owner/fixture-product',
+            'signature_verification': True, 'latest_tag': 'v1.0.2', 'asset_name': 'fixture-runtime.zip',
+            'update_ready': True, 'checked_at': '2026-12-16T00:00:00Z'}}
+        f.update = unchecked
+        f.hold('/api/update/check', 'POST')
+        f.page.goto(base+'/#settings')
+        card = f.page.locator('#setting-update')
+        card.wait_for()
+        route = f.wait_held('/api/update/check', 'POST')
+        assert route.request.method == 'POST'
+        assert route.request.post_data_json == {}, 'automatic check sent an unexpected body'
+        assert f.page.locator('[data-action=update-check]').is_disabled(), 'automatic check left the manual control enabled'
+        assert f.page.locator('[data-action=update-apply]:visible').count() == 0
+        if failure:
+            f.update = ready
+            f.release('/api/update/check', {'ok': False, 'message': 'fixture automatic check failed'}, 'POST', 500)
+            f.page.wait_for_function("document.querySelector('[data-update-action-status]')?.textContent.includes('自动检查更新未完成')")
+            assert f.page.locator('#toast').is_hidden(), 'automatic check raised a toast'
+            assert '未检查' in card.inner_text(), 'failed automatic check discarded the unchecked snapshot'
+            assert '已是最新' not in card.inner_text() and '未启用' not in card.inner_text()
+            assert f.page.locator('[data-action=update-check]').is_enabled(), 'failed automatic check left no manual retry'
+            assert sum(call == ('POST', '/api/update/check') for call in f.requests) == 1
+            f.page.locator('[data-action=update-check]').click()
+            f.page.locator('[data-action=update-apply]:visible').wait_for()
+            assert sum(call == ('POST', '/api/update/check') for call in f.requests) == 2
+        else:
+            f.update = ready
+            f.release('/api/update/check', ready, 'POST')
+            f.page.locator('[data-action=update-apply]:visible').wait_for()
+            assert '可升级' in card.inner_text() and '未检查' not in card.inner_text()
+            assert f.page.locator('[data-action=update-check]').is_enabled()
+            assert sum(call == ('POST', '/api/update/check') for call in f.requests) == 1
+            # Re-entering settings with a fresh successful checked_at must not post again.
+            f.page.goto(base+'/#accounts')
+            f.page.goto(base+'/#settings')
+            card.wait_for()
+            f.page.wait_for_function("document.querySelector('#setting-update').textContent.includes('可升级')")
+            assert sum(call == ('POST', '/api/update/check') for call in f.requests) == 1, 'entering settings re-checked a completed snapshot'
+    finally:
+        f.close()
+
+
 def update_completion_requires_running_version(browser, base):
     f = Fixture(browser, base)
     try:
@@ -1630,6 +1679,8 @@ def main():
                 ('lost_update_response_is_not_replayed', lambda: lost_update_response_is_not_replayed(browser, base)),
                 ('late_update_acceptance_preserves_password_draft', lambda: late_update_acceptance_preserves_password_draft(browser, base)),
                 ('zero_update_time_is_not_latest', lambda: update_zero_time_is_unchecked(browser, base)),
+                ('unchecked_update_auto_checks_on_settings', lambda: update_unchecked_auto_checks_on_settings(browser, base)),
+                ('failed_auto_check_offers_manual_retry', lambda: update_unchecked_auto_checks_on_settings(browser, base, True)),
                 ('update_completion_requires_running_version', lambda: update_completion_requires_running_version(browser, base)),
                 ('unsigned_update_never_offers_apply', lambda: unsigned_update_has_no_apply_action(browser, base)),
                 ('old_update_read_cannot_revert_newest_status', lambda: update_read_order_keeps_newest_status(browser, base)),
