@@ -1301,7 +1301,10 @@
     if(detailRow?.classList.contains('log-detail-row'))detailRow.remove();
     if(open)nodes[1]&&current.after(nodes[1]);
     current.replaceWith(nodes[0]);
-    const detail=open&&nodes[1]?.querySelector('[data-request-detail]');
+    // 收起时 open=false，`open&&node` 得到的是 false 而不是 null；对 false 调用
+    // detail?.querySelector 仍会抛 TypeError，点击处理器把它变成一条误导性的
+    // 「操作未完成」提示。这里显式收敛成 null，展开/收起都只处理真实节点。
+    const detail=open&&nodes[1]?nodes[1].querySelector('[data-request-detail]'):null;
     if(detail?.querySelector('[data-request-attempt-account],[data-request-attempt-credit]'))void loadRequestAttemptDetails(detail,r.request_id,state.version);
   }
 

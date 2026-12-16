@@ -71,6 +71,7 @@ def main():
             page.screenshot(path=str(args.output/'request-accounts-mobile.png'),full_page=True)
             page.set_viewport_size({'width':1440,'height':1000})
             page.locator('[data-action=request-expand]').nth(4).click()
+            assert page.locator('#toast').is_hidden(),'collapsing a row showed an error toast'
             page.locator('[data-action=request-expand]').nth(5).click()
             assert '未调用上游' in page.locator('[data-request-detail=fixture-request-5]').inner_text()
             assert calls.count('/api/requests/fixture-request-5')==0,'not-started request triggered a detail read'
