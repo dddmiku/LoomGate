@@ -1331,6 +1331,37 @@ def update_unchecked_auto_checks_on_settings(browser, base, failure=False):
         f.close()
 
 
+def update_visibility_probe_auto_checks_on_settings(browser, base):
+    f = Fixture(browser, base)
+    try:
+        probing = {'ok': True, 'status': {'enabled': True, 'visibility': 'unknown',
+            'unavailable_reason': '尚未确认发布仓库可见性，请稍后重试「检查更新」',
+            'state': 'idle', 'current': 'v1.1.19', 'commit': 'fixture-commit',
+            'repo': 'fixture-owner/fixture-product', 'signature_verification': True,
+            'checked_at': '0001-01-01T00:00:00Z'}}
+        confirmed = {'ok': True, 'status': {'enabled': True, 'visibility': 'public',
+            'unavailable_reason': '', 'state': 'idle', 'current': 'v1.1.19',
+            'commit': 'fixture-commit', 'repo': 'fixture-owner/fixture-product',
+            'signature_verification': True, 'checked_at': '2026-12-17T00:00:00Z'}}
+        f.update = probing
+        f.hold('/api/update/check', 'POST')
+        f.page.goto(base+'/#settings')
+        card = f.page.locator('#setting-update')
+        card.wait_for()
+        route = f.wait_held('/api/update/check', 'POST')
+        assert route.request.method == 'POST'
+        assert route.request.post_data_json == {}, 'automatic visibility confirmation sent an unexpected body'
+        f.update = confirmed
+        f.release('/api/update/check', confirmed, 'POST')
+        f.page.wait_for_function("document.querySelector('#setting-update').textContent.includes('已是最新')")
+        assert '尚未确认发布仓库可见性' not in card.inner_text(), 'visibility warning stayed after the check succeeded'
+        assert '不可用' not in card.inner_text()
+        assert f.page.locator('[data-action=update-check]').is_enabled()
+        assert sum(call == ('POST', '/api/update/check') for call in f.requests) == 1
+    finally:
+        f.close()
+
+
 def update_completion_requires_running_version(browser, base):
     f = Fixture(browser, base)
     try:
@@ -1680,6 +1711,7 @@ def main():
                 ('late_update_acceptance_preserves_password_draft', lambda: late_update_acceptance_preserves_password_draft(browser, base)),
                 ('zero_update_time_is_not_latest', lambda: update_zero_time_is_unchecked(browser, base)),
                 ('unchecked_update_auto_checks_on_settings', lambda: update_unchecked_auto_checks_on_settings(browser, base)),
+                ('visibility_probe_auto_checks_on_settings', lambda: update_visibility_probe_auto_checks_on_settings(browser, base)),
                 ('failed_auto_check_offers_manual_retry', lambda: update_unchecked_auto_checks_on_settings(browser, base, True)),
                 ('update_completion_requires_running_version', lambda: update_completion_requires_running_version(browser, base)),
                 ('unsigned_update_never_offers_apply', lambda: unsigned_update_has_no_apply_action(browser, base)),

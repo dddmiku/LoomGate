@@ -1487,7 +1487,11 @@
   // 手动「检查更新」按钮保留，用于失败后重试或在已有结果时主动复查。
   function updateNeedsAutoCheck(update){
     if(!update||update.ok===false)return false;
-    return updateView(update).badgeText==='未检查';
+    const status=update.status||{},view=updateView(update);
+    if(view.badgeText==='未检查')return true;
+    // 新实例刚启动时仓库可见性探测还在后台进行：页面会先显示「不可用」，
+    // 但此时既没有远端结果、也没有失败记录，重进设置页应自动确认一次。
+    return view.badge==='unavailable'&&status.visibility==='unknown'&&status.state==='idle'&&!validUpdateTime(status.checked_at);
   }
   async function checkUpdateNow(card,generation,{control=null,manual=true}={}){
     if(state.pending.has('update-check'))return;

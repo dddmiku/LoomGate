@@ -329,11 +329,20 @@ func Default() *Config {
 // updateDir 热更新目录：监督进程明确指定的目录优先，其次配置，最后 state.json 同目录的 updates/
 // （容器里就是挂载出来的 data 卷，重启后 current 指针仍在）。
 func updateDir(c *Config) string {
-	if dir := strings.TrimSpace(os.Getenv("WB2API_UPDATE_DIR")); dir != "" {
+	// 所有来源最后都要绝对化：进入进程后启动参数、journal 与 current 指针
+	// 都按绝对路径记录；相对路径在热更新后会被 os.Executable 的绝对路径比下去
+	// （误报「上次自动更新未完成」），也会让按进程 cwd 解析的其他组件找不到同一目录。
+	absolute := func(dir string) string {
+		if abs, err := filepath.Abs(dir); err == nil {
+			return abs
+		}
 		return dir
 	}
+	if dir := strings.TrimSpace(os.Getenv("WB2API_UPDATE_DIR")); dir != "" {
+		return absolute(dir)
+	}
 	if dir := strings.TrimSpace(c.Update.Dir); dir != "" {
-		return dir
+		return absolute(dir)
 	}
 	// 安卓：更新目录与 App 侧有一份显式约定（AppPaths.dataRoot()/updates），
 	// 必须用它而不是从 state_file 推导——两侧各自推导过一次，分叉成了
@@ -343,7 +352,7 @@ func updateDir(c *Config) string {
 			strings.TrimSpace(os.Getenv("WB2API_ANDROID")) == "1" {
 			// adminDir 是 <root>/panel-data，<root> 就是 App 的数据根
 			// （AppPaths.dataRoot() 返回 <files>/data）。更新目录是 <root>/updates。
-			return filepath.Join(filepath.Dir(base), "updates")
+			return absolute(filepath.Join(filepath.Dir(base), "updates"))
 		}
 	}
 	// 从 state_file 推导更新目录：它与 state_file 同处数据目录，而数据目录是
@@ -359,7 +368,7 @@ func updateDir(c *Config) string {
 	if dir, err := os.Getwd(); err == nil && dir != "" {
 		return filepath.Join(dir, "data", "updates")
 	}
-	return filepath.Join("data", "updates")
+	return absolute(filepath.Join("data", "updates"))
 }
 
 // loadConfigOrEnv 读配置：配置文件不存在时回落「纯默认 + WB2A_* env」，其余错误原样返回。

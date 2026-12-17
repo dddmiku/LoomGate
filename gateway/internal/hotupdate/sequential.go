@@ -93,7 +93,7 @@ func (m *Manager) journalStatus(status Status) Status {
 		status.LastError = journal.Error
 	} else if journal.State == StateHandover {
 		active, _ := os.Executable()
-		if filepath.Clean(active) == filepath.Clean(journal.Candidate) {
+		if sameBinaryLocation(active, journal.Candidate) {
 			status.State = StateHandover
 		} else {
 			status.State = StateFailed
@@ -101,6 +101,29 @@ func (m *Manager) journalStatus(status Status) Status {
 		}
 	}
 	return status
+}
+
+// sameBinaryLocation 比较正在运行的二进制与恢复记录里的候选路径。
+//
+// current 指针与 journal 可能保存相对工作目录的路径（更新目录由配置里的
+// 相对 state_file 推导而来时），而 os.Executable 返回的是绝对路径；只做
+// filepath.Clean 会把同一个文件当成两个路径，导致切换成功后仍误报「上次
+// 自动更新未完成」。比较前统一按当前工作目录绝对化并解析符号链接。
+func sameBinaryLocation(running, candidate string) bool {
+	if strings.TrimSpace(running) == "" || strings.TrimSpace(candidate) == "" {
+		return false
+	}
+	normalize := func(path string) string {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		path = filepath.Clean(path)
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			path = filepath.Clean(resolved)
+		}
+		return path
+	}
+	return normalize(running) == normalize(candidate)
 }
 
 func (m *Manager) saveSwitchJournal(journal switchJournal) error {

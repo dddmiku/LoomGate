@@ -1,5 +1,7 @@
 #!/bin/sh
 # ═══ 更新日志 ═══
+# 2026-12-17：相对更新目录解析为绝对路径，避免重启记录里的相对候选路径与
+#             新进程的绝对可执行路径比对失败，切换后误报「上次自动更新未完成」。
 # 2026-09-25：统一容器首次创建目录配置，旧版单程序指针不覆盖完整运行版，停止信号先交给网关收尾。
 # 2026-09-17：新增 PID 1 监督脚本，支撑容器内热更新：网关以子进程运行，热更新时
 #             子进程把监听套接字交给新实例后以 75 退出，本脚本不重启、保持容器存活，
@@ -66,6 +68,11 @@ try:
                 pass
         update = object_fields(config.get("update"), "update")
         directory = text_field(update.get("dir"), "update.dir").strip()
+        # 相对路径按监督进程的工作目录解析为绝对路径：current 指针和热更新
+        # 记录里不能留下相对路径，否则新进程用绝对可执行路径比对时会误报
+        # 「上次自动更新未完成」。与 Go 侧 updateDir 的绝对化保持一致。
+        if directory:
+            directory = os.path.abspath(directory)
         if not directory:
             state_file = os.environ.get("WB2A_STATE_FILE", "")
             if not state_file:
@@ -74,6 +81,7 @@ try:
             directory = os.path.normpath(os.path.join(state_dir or "data", "updates"))
             if not state_dir or state_dir == ".":
                 directory = os.path.join("data", "updates")
+            directory = os.path.abspath(directory)
     print(directory)
 except (OSError, ValueError) as error:
     print("[entrypoint] cannot resolve update directory: " + str(error), file=sys.stderr)

@@ -19,6 +19,21 @@ func TestUpdateDirUsesSupervisorDirectory(t *testing.T) {
 	}
 }
 
+func TestUpdateDirMakesRelativeSourcesAbsolute(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("WB2API_UPDATE_DIR", "relative-updates")
+	config := Default()
+	if got, want := updateDir(config), filepath.Join(root, "relative-updates"); got != want {
+		t.Fatalf("relative supervisor directory = %q want %q", got, want)
+	}
+	t.Setenv("WB2API_UPDATE_DIR", "")
+	config.Update.Dir = "configured-updates"
+	if got, want := updateDir(config), filepath.Join(root, "configured-updates"); got != want {
+		t.Fatalf("relative configured directory = %q want %q", got, want)
+	}
+}
+
 func TestUpdateDirKeepsFileFallbacks(t *testing.T) {
 	t.Setenv("WB2API_UPDATE_DIR", "")
 	config := Default()

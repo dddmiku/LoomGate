@@ -71,6 +71,24 @@ test('only an unchecked, enabled snapshot requests an automatic check', () => {
   ]) assert.equal(f.context.wants({ok: true, status}), false, JSON.stringify(status));
 });
 
+test('an idle snapshot whose startup repository probe is still unconfirmed requests an automatic check', () => {
+  const f = flow();
+  const status = {
+    enabled: true, visibility: 'unknown',
+    unavailable_reason: '尚未确认发布仓库可见性，请稍后重试「检查更新」',
+    state: 'idle', repo: 'owner/loomgate', signature_verification: true,
+    checked_at: '0001-01-01T00:00:00Z',
+  };
+  assert.equal(f.context.wants({ok: true, status}), true);
+  for (const override of [
+    {visibility: 'private'},
+    {checked_at: '2026-12-17T00:00:00Z'},
+    {state: 'failed'},
+    {state: 'handover'},
+    {enabled: false},
+  ]) assert.equal(f.context.wants({ok: true, status: {...status, ...override}}), false, JSON.stringify(override));
+});
+
 test('automatic check posts one empty body and restores the card controls', async () => {
   const f = flow();
   f.context.snapshot = ready();

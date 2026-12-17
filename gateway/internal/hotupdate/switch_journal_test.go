@@ -2,6 +2,7 @@ package hotupdate
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -42,5 +43,22 @@ func TestSwitchJournalCandidateAdvancesFromHandoverWhenParentCommits(t *testing.
 	}
 	if m.Status().State != StateIdle {
 		t.Fatal("new process remained stuck in handover after commit")
+	}
+}
+
+func TestSwitchJournalRelativeCandidateMatchesRunningExecutable(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Dir(self))
+	dir := t.TempDir()
+	journal := switchJournal{Format: 1, State: StateHandover, Target: "v99.0.3", Candidate: filepath.Base(self)}
+	if err = writeSwitchJournal(dir, journal); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Options{Dir: dir})
+	if got := m.Status(); got.State != StateHandover {
+		t.Fatalf("relative journal candidate was not recognized as the running binary: state=%q error=%q", got.State, got.LastError)
 	}
 }
