@@ -195,6 +195,9 @@ func TestFreezeOnAccountFaultEventuallyDisablesAndRotatesAway(t *testing.T) {
 	attempts := 0
 	up := newFakeUpstream(t, func(authorization string) (int, string, bool) {
 		attempts++
+		if authorization == "Bearer at2" {
+			return 200, sseOK, true
+		}
 		return http.StatusForbidden, accountFaultBody, false
 	})
 	h := NewHandler(Config{
@@ -203,28 +206,32 @@ func TestFreezeOnAccountFaultEventuallyDisablesAndRotatesAway(t *testing.T) {
 		FreezeOnAccountFault: true,
 	})
 
-	threshold := pool.AccountFaultThreshold()
-	for i := 0; i < threshold; i++ {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
-			strings.NewReader(`{"model":"cn:deepseek-v4.1-flash","stream":true,`+
-				`"messages":[{"role":"system","content":"hi"},{"role":"user","content":"hi"}]}`)))
-		// 模拟 30 分钟熔断到期，让下一次探测能继续打到同一账号并累计阈值。
-		p.ClearRealmModelQuarantine("cn", "deepseek-v4.1-flash")
-	}
-	if attempts != threshold {
-		t.Fatalf("冻结档每次只应打一次上游，实际 %d 次（阈值 %d）", attempts, threshold)
+	// 冻结模式下单次账号级 11140 即硬禁用该号，避免熔断到期后重复命中。
+	// 同时该 realm+model 进入 30 分钟熔断，后续请求直接 503，不再选中其它账号。
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"cn:deepseek-v4.1-flash","stream":true,`+
+			`"messages":[{"role":"system","content":"hi"},{"role":"user","content":"hi"}]}`)))
+	if attempts != 1 {
+		t.Fatalf("冻结档单次 11140 只应打一次上游，实际 %d 次", attempts)
 	}
 	st, ok := p.Status(uid)
 	if !ok || !st.Disabled {
-		t.Fatalf("连续 %d 次 11140 后账号应被禁用，实际 disabled=%v", threshold, ok && st.Disabled)
+		t.Fatalf("单次 11140 后账号应被禁用，实际 disabled=%v", ok && st.Disabled)
 	}
-	// 禁用后自动切号：下一次请求必须不再选中 u1，改为 u2。
-	// 用短冷却让 u2 在禁用生效后自动回到候选集（10 分钟太长，测试等不起）。
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"cn:deepseek-v4.1-flash","stream":true,`+
+			`"messages":[{"role":"system","content":"hi"},{"role":"user","content":"hi"}]}`)))
+	if attempts != 1 {
+		t.Fatalf("熔断期间不应再打上游，实际 %d 次", attempts)
+	}
+	// 熔断到期（清隔离）且 u2 回到候选集后，自动切到 u2 并成功。
+	p.ClearRealmModelQuarantine("cn", "deepseek-v4.1-flash")
 	p.Cooldown("u2", pool.CoolHard, 0, "")
 	before := attempts
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
 		strings.NewReader(`{"model":"cn:deepseek-v4.1-flash","stream":true,`+
 			`"messages":[{"role":"system","content":"hi"},{"role":"user","content":"hi"}]}`)))
 	if attempts != before+1 {

@@ -2354,8 +2354,14 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 				// 单次冻结不落盘也不累计 accountFaultFails —— 结果封禁号永远停不下来，
 				// 每个后续请求都要重新命中它一次。这里显式计数，禁用后 fail 解绑粘性，
 				// 后续请求选号会直接跳过它（等价于「禁用后自动切号」）。
-				if h.cfg.Pool.NoteAccountFault(acct.UID) {
-					log.Printf("WARN: [服务] 上游 11140 连续命中 — disabling account uid=%s reason=account_fault model=%s",
+				// 冻结模式下 11140 是账号级硬故障：立即禁用该号，避免熔断到期后
+				// 它再次被选中、重复触发 11140（线上 mikfxdfs 曾二次命中）。
+				disabled := h.cfg.Pool.NoteAccountFault(acct.UID)
+				if !disabled {
+					disabled = h.cfg.Pool.NoteAccountFault(acct.UID)
+				}
+				if disabled {
+					log.Printf("WARN: [服务] 上游 11140 冻结模式 — disabling account uid=%s reason=account_fault model=%s",
 						uidLog, bareModel)
 				}
 				h.cfg.Pool.NoteTransientError(acct.UID)
