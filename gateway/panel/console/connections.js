@@ -9,11 +9,29 @@ window.LoomConnections = (() => {
   const commitState=new Map();
   const labels={working:'处理中',waiting_phone:'等待手机号',waiting_code:'等待验证码',waiting_scan:'等待扫码',scanned:'已扫码，待确认',waiting_authorization:'等待官方授权',verifying:'核验会话',verified:'待保存账号',succeeded:'账号已接入',manual_action:'需要人工处理',uncertain:'结果待核验',failed:'未完成',expired:'已过期',canceled:'已取消'};
   const terminal=f=>['succeeded','expired','failed','canceled'].includes(f.status);
+  const inProgress=f=>f&&['working','waiting_phone','waiting_code','waiting_scan','scanned','verifying','waiting_authorization'].includes(f.status);
   const safeURL=raw=>{try{const u=new URL(raw);return u.protocol==='https:'&&!u.username&&!u.password?u.href:'';}catch{return '';}};
   const esc=x=>ui.esc(x);
-  function stop(){clearTimeout(timer);generation++;renderRevision++;refreshSequence++;current=null;view=null;activeStep=null;}
+  // 关闭弹窗/刷新页面时释放服务端仍在占用的登录流程。服务端只按持久化的
+  // in-progress 状态判断 busy，前端以前只停轮询不取消，扫码窗口一关就会在
+  // 10 分钟有效期内挡住同服务同区域的下一次登录（2026-12-19 线上复现）。
+  // 用 keepalive 请求：页面卸载/刷新时普通请求会被浏览器中止。
+  function cancelFlow(id){
+    if(!id||typeof fetch!=='function')return;
+    try{
+      fetch('api/connections/step',{method:'POST',credentials:'same-origin',cache:'no-store',keepalive:true,
+        headers:{'Content-Type':'application/json','X-Admin-Request':'1'},
+        body:JSON.stringify({id,action:'cancel',input:{}})}).catch(()=>{});
+    }catch{}
+  }
+  function abandon(){if(inProgress(current))cancelFlow(current.id);}
+  function stop(){abandon();clearTimeout(timer);generation++;renderRevision++;refreshSequence++;current=null;view=null;activeStep=null;}
   function ownsFlow(id,owner){return generation===owner&&current?.id===id&&view?.isConnected&&document.getElementById('dialog').open;}
-  function init(helpers){ui=helpers;document.getElementById('dialog').addEventListener('close',stop);}
+  function init(helpers){
+    ui=helpers;
+    document.getElementById('dialog').addEventListener('close',stop);
+    if(typeof window.addEventListener==='function')window.addEventListener('pagehide',abandon);
+  }
   // 账号页不再渲染「接入进度」历史列表：用户明确要求去掉。未完成的登录流程
   // 仍可在重新发起时从服务端恢复，不需要一页过期/已取消的历史记录。
   async function list(){ /* intentionally empty: no 接入进度 section */ }
@@ -36,7 +54,7 @@ window.LoomConnections = (() => {
     };
     const selectMethod=()=>{const p=providers.find(p=>p.id===value('provider')),methods=p?.methods||[],selectedMethod=methods.find(m=>m.id===preferredMethod&&m.available)||methods.find(m=>m.available);form.querySelector('#connection-method').innerHTML=methods.map(m=>radio('method',m.id,m.name,m.id===selectedMethod?.id,!m.available,methodReason(m))).join('')||'<p class="muted">当前环境没有可用登录方式。</p>';form.querySelector('#connection-realm-label').hidden=p?.id!=='workbuddy';const hint=form.querySelector('#connection-hint');if(selectedMethod){hint.textContent=methodReason(selectedMethod);}else if(p?.id==='autoclaw'){hint.textContent='AutoClaw 是纯 HTTP 模型调用：把已有的 accessToken / refreshToken 凭证导入账号池即可，不需要浏览器登录，也不需要运行任何客户端。';}else{hint.textContent='此运行环境尚未接好官方客户端登录组件，不能开始登录。请在安装了官方客户端的桌面运行并配置连接组件。';}form.querySelector('#connection-begin').disabled=!selectedMethod;const label=methods.find(m=>m.id===value('method'))?.name||'';form.querySelector('#connection-begin').textContent=selectedMethod?'开始'+label:'暂不可用';};
     selectMethod();form.querySelector('#connection-provider').onchange=selectMethod;form.querySelector('#connection-realm').onchange=selectMethod;
-    form.onsubmit=async e=>{e.preventDefault();const b=form.querySelector('#connection-begin');if(b.disabled)return;const p=value('provider'),method=value('method'),realm=value('realm');form.querySelectorAll('input,button').forEach(x=>x.disabled=true);try{const result=await ui.api('connections/start',{body:{provider:p,method,realm:p==='workbuddy'?realm:'',account_id:p===provider?accountID:''},signal:null});if(form.isConnected)show(result.flow);}catch(error){if(form.isConnected){const box=form.querySelector('#connection-error');box.textContent=error instanceof Error?error.message:'授权流程未建立，请稍后重试。';box.hidden=false;form.querySelectorAll('input,button').forEach(x=>x.disabled=false);selectMethod();}}};
+    form.onsubmit=async e=>{e.preventDefault();const b=form.querySelector('#connection-begin');if(b.disabled)return;const p=value('provider'),method=value('method'),realm=value('realm');form.querySelectorAll('input,button').forEach(x=>x.disabled=true);try{const result=await ui.api('connections/start',{body:{provider:p,method,realm:p==='workbuddy'?realm:'',account_id:p===provider?accountID:''},signal:null});if(form.isConnected)show(result.flow);else if(inProgress(result.flow))cancelFlow(result.flow.id);}catch(error){if(form.isConnected){if(error?.status===409||error?.code==='authentication_busy'){try{const data=await ui.api('connections/flows');const existing=(data.flows||[]).find(x=>x.provider===p&&(p!=='workbuddy'||x.realm===realm)&&inProgress(x));if(existing&&form.isConnected){show(existing);return;}}catch{}}const box=form.querySelector('#connection-error');box.textContent=error instanceof Error?error.message:'授权流程未建立，请稍后重试。';box.hidden=false;form.querySelectorAll('input,button').forEach(x=>x.disabled=false);selectMethod();}}};
   }
 
   function show(flow){
