@@ -60,16 +60,22 @@ const flattenSystemMarker = "【以下是本轮的系统指令，请照此执行
 // flattenUserMarker 用户正文与系统指令之间的分隔标记。
 const flattenUserMarker = "【用户消息】"
 
-// FlattenSystemIntoUser 把 messages 里所有 system/developer 内容并入第一条 user。
+// FlattenSystemIntoUser 把 messages 开头连续的 system/developer 内容并入第一条 user。
 //
 // 结构变换：
 //
 //	[system A, system B, user X, assistant Y, ...]
 //	→ [system officialSystemLine, user (marker + A + B + usermarker + X), assistant Y, ...]
 //
-// 多个 system 按出现顺序拼接；developer 角色同样处理（部分客户端用它代替 system）。
+// 多个开头 system 按出现顺序拼接；developer 角色同样处理（部分客户端用它代替 system）。
 // 若第一条 user 的 content 是 part 数组，系统指令作为一个前置 text part 插入，
 // 其余 part 原样保留。
+//
+// 对话中段（第一条非 system/developer 消息之后）的 system/developer 不能搬走：
+// Codex 会在世界状态、权限或模型变化时在会话中段插入/更新 developer 消息；
+// 把它们并进第一条 user 会改写整个 prompt 的开头，上游前缀缓存从第一条 user
+// 起全部失效（长会话缓存命中稳定停在几万 token 的成因）。这里只把中段消息
+// 原地降级为 user，内容和位置都不动，保证已有前缀稳定。
 func FlattenSystemIntoUser(body []byte) []byte {
 	if len(body) == 0 {
 		return body
@@ -83,26 +89,37 @@ func FlattenSystemIntoUser(body []byte) []byte {
 		return body
 	}
 
-	// 收集 system/developer 文本，同时记录第一条 user 的下标。
+	// 收集开头 system/developer 文本，同时记录第一条 user 的下标。
 	var sysTexts []string
 	firstUser := -1
 	hasSystem := false
+	hasMidSystem := false
+	leading := true
 	for i, raw := range rawMsgs {
 		msg, ok := raw.(map[string]any)
 		if !ok {
+			leading = false
 			continue
 		}
 		role, _ := msg["role"].(string)
-		switch strings.ToLower(strings.TrimSpace(role)) {
+		role = strings.ToLower(strings.TrimSpace(role))
+		switch role {
 		case "system", "developer":
 			hasSystem = true
-			if text := messageText(msg["content"]); text != "" {
-				sysTexts = append(sysTexts, text)
+			if leading {
+				if text := messageText(msg["content"]); text != "" {
+					sysTexts = append(sysTexts, text)
+				}
+			} else {
+				hasMidSystem = true
 			}
 		case "user":
 			if firstUser < 0 {
 				firstUser = i
 			}
+			leading = false
+		default:
+			leading = false
 		}
 	}
 
@@ -116,35 +133,49 @@ func FlattenSystemIntoUser(body []byte) []byte {
 	}
 
 	merged := strings.Join(sysTexts, "\n\n")
+	officialOnly := len(sysTexts) <= 1 && strings.TrimSpace(merged) == officialSystemLine
 	// 已经是官方句且只有一个 system、没有别的系统文本：原样返回（幂等）。
-	if len(sysTexts) <= 1 && strings.TrimSpace(merged) == officialSystemLine {
+	if !hasMidSystem && officialOnly {
 		return body
 	}
 
-	// 重建 messages：丢掉全部 system/developer，其余保持原顺序，
-	// 在位置 0 插入官方 system，并把合并后的指令前置到第一条 user。
+	// 重建 messages：丢掉开头的 system/developer，其余保持原顺序，
+	// 在位置 0 插入官方 system，并把合并后的指令前置到第一条 user；
+	// 中段的 system/developer 原地改成 user。
 	out := make([]any, 0, len(rawMsgs)+1)
 	out = append(out, map[string]any{"role": "system", "content": officialSystemLine})
 
 	prefix := ""
-	if merged != "" {
+	if !officialOnly && merged != "" {
 		prefix = flattenSystemMarker + "\n" + merged + "\n\n" + flattenUserMarker + "\n"
 	}
 	// attached 记录系统指令是否**真的**挂到了第一条 user 上。
 	// 挂不上（content 是数字/布尔等无法前置的形态）时，改为在它前面插入一条
 	// 独立的 user 消息承载指令——绝不带着「system 已删、指令没落地」的结果出去。
 	attached := prefix == ""
+	leading = true
 	for i, raw := range rawMsgs {
 		msg, ok := raw.(map[string]any)
 		if !ok {
 			// 非对象消息原样保留（不该出现，但不静默丢弃）。
 			out = append(out, raw)
+			leading = false
 			continue
 		}
 		role, _ := msg["role"].(string)
-		switch strings.ToLower(strings.TrimSpace(role)) {
+		role = strings.ToLower(strings.TrimSpace(role))
+		switch role {
 		case "system", "developer":
-			continue // 已并入 user
+			if leading {
+				continue // 开头的系统指令已并入第一条 user
+			}
+			// 中段消息保留在原来的位置，只把角色降为 user，避免改写前缀。
+			message := cloneMessage(msg)
+			message["role"] = "user"
+			out = append(out, message)
+			continue
+		default:
+			leading = false
 		}
 		if i == firstUser && prefix != "" {
 			mergedContent, changed := prependToContent(msg["content"], prefix)

@@ -14,6 +14,7 @@ package upstream
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -296,5 +297,64 @@ func TestFlattenInOutboundPipeline(t *testing.T) {
 	// an official CLI for Claude"），所以断言「后半句还在」而不是「原文逐字还在」。
 	if !strings.Contains(string(out), "official CLI for Claude") {
 		t.Error("指令文本整体丢失（应在 user 里）")
+	}
+}
+
+// TestFlattenMidConversationDeveloperDoesNotRewritePrefix 会话中段的
+// developer/system 更新（Codex 在世界状态、权限或模型变化时插入）不能被
+// 搬到第一条 user 里。否则每次上下文更新都会改写 prompt 开头，上游前缀缓存
+// 从第一条 user 起全部失效——线上表现为长会话缓存命中稳定停在几万 token。
+func TestFlattenMidConversationDeveloperDoesNotRewritePrefix(t *testing.T) {
+	build := func(state string) []byte {
+		body := map[string]any{
+			"model": "m",
+			"messages": []any{
+				map[string]any{"role": "system", "content": "LEADING_INSTRUCTIONS"},
+				map[string]any{"role": "user", "content": "first question"},
+				map[string]any{"role": "assistant", "content": "ok"},
+				map[string]any{"role": "developer", "content": "world state: " + state},
+				map[string]any{"role": "user", "content": "continue"},
+			},
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	first := flattenDecode(t, FlattenSystemIntoUser(build("run-1")))
+	second := flattenDecode(t, FlattenSystemIntoUser(build("run-2")))
+	firstMsgs := first["messages"].([]any)
+	secondMsgs := second["messages"].([]any)
+	if len(firstMsgs) != len(secondMsgs) {
+		t.Fatalf("message count changed: %d vs %d", len(firstMsgs), len(secondMsgs))
+	}
+	// 改变点之前（官方 system、承载开头指令的 user、assistant）必须逐字节相同。
+	for i := 0; i < 3; i++ {
+		if !reflect.DeepEqual(firstMsgs[i], secondMsgs[i]) {
+			t.Fatalf("message %d changed when only a mid-conversation developer message differed:\n%#v\n%#v", i, firstMsgs[i], secondMsgs[i])
+		}
+	}
+	encode := func(value any) string {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	if strings.Contains(encode(firstMsgs[1]), "world state:") {
+		t.Fatal("mid-conversation developer message was hoisted into the first user message")
+	}
+	for _, raw := range firstMsgs[1:] {
+		message, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if role, _ := message["role"].(string); role == "system" || role == "developer" {
+			t.Fatalf("mid-conversation message kept privileged role %q", role)
+		}
+	}
+	if !strings.Contains(encode(firstMsgs[3]), "world state: run-1") {
+		t.Fatalf("mid-conversation developer content was lost: %v", firstMsgs[3])
 	}
 }

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"workbuddy2api/internal/upstream"
 )
 
 func decodeChat(t *testing.T, body []byte) map[string]any {
@@ -890,5 +892,65 @@ func TestResponsesLiteAdditionalToolsCatalogIsForwarded(t *testing.T) {
 	req.applyEcho(echo)
 	if _, present := echo["tools"]; present {
 		t.Fatalf("lite response echoed synthetic tools: %v", echo["tools"])
+	}
+}
+
+// TestResponsesMidConversationDeveloperKeepsCachePrefix Codex 在会话中段更新
+// developer 上下文（世界状态/权限/模型切换）时，原生 /v1/responses 路径必须把
+// 它留在原位。若转换后再被 FlattenSystemIntoUser 合并进第一条 user，每次上下文
+// 更新都会改写 prompt 开头，上游前缀缓存会从第一条 user 起全部失效。
+func TestResponsesMidConversationDeveloperKeepsCachePrefix(t *testing.T) {
+	build := func(state string) []byte {
+		raw, err := json.Marshal(map[string]any{
+			"model":        "cn:deepseek-v4.1-flash",
+			"instructions": "BASE_INSTRUCTIONS",
+			"stream":       true,
+			"input": []any{
+				map[string]any{"type": "message", "role": "user", "content": "first question"},
+				map[string]any{"type": "message", "role": "assistant", "content": "ok"},
+				map[string]any{"type": "message", "role": "developer", "content": "world state: " + state},
+				map[string]any{"type": "message", "role": "user", "content": "continue"},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	outbound := func(state string) []any {
+		chatBody, _, err := responsesToChat(build(state))
+		if err != nil {
+			t.Fatalf("responsesToChat(%s): %v", state, err)
+		}
+		flattened := upstream.FlattenSystemIntoUser(chatBody)
+		var obj map[string]any
+		if err := json.Unmarshal(flattened, &obj); err != nil {
+			t.Fatal(err)
+		}
+		messages, ok := obj["messages"].([]any)
+		if !ok {
+			t.Fatalf("flattened body has no messages: %s", flattened)
+		}
+		return messages
+	}
+	first := outbound("run-1")
+	second := outbound("run-2")
+	if len(first) != len(second) {
+		t.Fatalf("message count changed: %d vs %d", len(first), len(second))
+	}
+	for i := 0; i < 3; i++ {
+		left, _ := json.Marshal(first[i])
+		right, _ := json.Marshal(second[i])
+		if string(left) != string(right) {
+			t.Fatalf("cached prefix message %d changed when only a later developer message differed:\n%s\n%s", i, left, right)
+		}
+	}
+	head, _ := json.Marshal(first[1])
+	if strings.Contains(string(head), "world state:") {
+		t.Fatalf("mid-conversation developer message was hoisted into the first user message: %s", head)
+	}
+	local, _ := json.Marshal(first[3])
+	if !strings.Contains(string(local), "world state: run-1") {
+		t.Fatalf("mid-conversation developer content was lost: %s", local)
 	}
 }
