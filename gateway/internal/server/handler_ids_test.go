@@ -37,7 +37,7 @@ func validDashedUUID(s string) bool {
 // trace/B3 每次出站随机独立，Root 跟随当前轮 ConversationRequestID。
 func TestChatRotationReusesConversationRequestID(t *testing.T) {
 	var reqs []http.Header
-	up := &upstream.Client{
+	up := &upstream.Client{Presentation: "cli",
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			reqs = append(reqs, r.Header.Clone())
 			return &http.Response{
@@ -129,7 +129,7 @@ func TestChatRotationReusesConversationRequestID(t *testing.T) {
 // 上游会话 ID 由网关按会话键生成官方形态（带横线 UUID）。
 func TestChatConversationIDGenerated(t *testing.T) {
 	var captured http.Header
-	up := &upstream.Client{
+	up := &upstream.Client{Presentation: "cli",
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			captured = r.Header.Clone()
 			return &http.Response{
@@ -166,7 +166,7 @@ func TestChatConversationIDGenerated(t *testing.T) {
 // 发往上游；官方要求每 user send 一个新的 UUIDv7。
 func TestChatConversationRequestIDInboundIgnored(t *testing.T) {
 	var captured http.Header
-	up := &upstream.Client{
+	up := &upstream.Client{Presentation: "cli",
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			captured = r.Header.Clone()
 			return &http.Response{
@@ -201,7 +201,7 @@ func TestChatAGlobalPathAndFallbackReuseConvReqID(t *testing.T) {
 
 	var headers []http.Header
 	reqs := 0
-	up := &upstream.Client{
+	up := &upstream.Client{Presentation: "cli",
 		GlobalEnabled: true,
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			reqs++
@@ -265,7 +265,7 @@ func isValidB3Trace(s string) bool {
 func turnHeadersForBody(t *testing.T, body string) http.Header {
 	t.Helper()
 	var captured http.Header
-	up := &upstream.Client{
+	up := &upstream.Client{Presentation: "cli",
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			captured = r.Header.Clone()
 			return &http.Response{

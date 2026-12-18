@@ -1,3 +1,20 @@
+## v1.1.29
+
+- 出站 chat 默认形态改为对齐 Magpie `opencode-workbuddy-auth` 0.2.76 实测可用配置：
+  `User-Agent: WorkBuddy/<app> <WorkBuddy|workbuddy-ai>/<app> CLI/<cli>`、
+  `X-IDE-Type/Name: WorkBuddy`、`X-IDE-Version` 用桌面版本、`X-Agent-Runtime: local-agent`、
+  `X-Private-Data: true`、`X-Stainless-Timeout: 1200`；App 形态不再发送
+  `x-codebuddy-request`、`X-Agent-Core`、`X-Feature-Module`、`baggage`、
+  `X-Root-Request-ID`、trace/B3 这一组 CLI/宿主专有头（`presentation=cli/desktop` 仍保留）。
+- App 形态下 body 不再额外注入只出现在官方 CLI 抓包里的 `temperature`/`verbosity`/
+  `reasoning_summary`/`cache_retention`/`harnessMetadata` 和消息级
+  `agent`/`conversationRequestId`；WorkBuddy AI 只补 `extra_vars.growthEvent` 与
+  `initiator:"user"`，中国版不碰 `extra_vars`。
+- system 扁平化默认句改为 Magpie 插件同款 `You are a helpful assistant.`，
+  被移出的 system 内容用 `<instructions>…</instructions>` 包裹（仍以 text part 形态前置）。
+- 包含 v1.1.28：冻结模式下账号级 11140 单次即禁用该账号，并维持 realm+model 30 分钟熔断。
+- 包含 v1.1.27/1.1.26/1.1.25 的已发布修复。
+
 ## v1.1.28
 
 - 冻结模式（`pool.freeze_on_account_fault=true`）下，账号级 11140 改为**立即禁用该账号**：

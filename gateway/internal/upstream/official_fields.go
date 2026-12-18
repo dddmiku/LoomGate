@@ -83,28 +83,31 @@ func ApplyOfficialChatFields(body []byte, modelName string, inputLength int, pro
 			changed = true
 		}
 	}
-	// temperature：所查样本为 1。只判「键不存在」，不判值——显式 0 必须保留。
-	if _, ok := obj["temperature"]; !ok {
-		obj["temperature"] = officialTemperature
-		changed = true
-	}
-	// 5.12.5/5.13.1 对 supportsReasoning 的模型（本任务目标 deepseek-v4.1-flash）
-	// 才带 reasoning_effort/verbosity/reasoning_summary；非 reasoning 模型不带后两项。
-	// 官方 global 5.12.5 的 deepseek-v3-2-volc 抓包缺这四项，是模型不在 product
-	// 模型清单，而不是 global 版本不发。这里以已有 reasoning_effort 为能力信号。
-	if _, ok := obj["reasoning_effort"]; ok {
-		if _, ok := obj["verbosity"]; !ok {
-			obj["verbosity"] = officialVerbosity
+	// AppCompat（Magpie WorkBuddy 插件实测形态）只保留客户端原有的聊天参数，
+	// 不额外补官方 CLI 抓包里的 temperature/verbosity/reasoning_summary/
+	// cache_retention/harnessMetadata；global 只补插件同样发送的 growthEvent。
+	if !profile.AppCompat {
+		// temperature：所查样本为 1。只判「键不存在」，不判值——显式 0 必须保留。
+		if _, ok := obj["temperature"]; !ok {
+			obj["temperature"] = officialTemperature
 			changed = true
 		}
-		if _, ok := obj["reasoning_summary"]; !ok {
-			obj["reasoning_summary"] = officialReasoningSummary
+		// 5.12.5/5.13.1 对 supportsReasoning 的模型（本任务目标 deepseek-v4.1-flash）
+		// 才带 reasoning_effort/verbosity/reasoning_summary；非 reasoning 模型不带后两项。
+		if _, ok := obj["reasoning_effort"]; ok {
+			if _, ok := obj["verbosity"]; !ok {
+				obj["verbosity"] = officialVerbosity
+				changed = true
+			}
+			if _, ok := obj["reasoning_summary"]; !ok {
+				obj["reasoning_summary"] = officialReasoningSummary
+				changed = true
+			}
+		}
+		if _, ok := obj["cache_retention"]; !ok {
+			obj["cache_retention"] = "long"
 			changed = true
 		}
-	}
-	if _, ok := obj["cache_retention"]; !ok {
-		obj["cache_retention"] = "long"
-		changed = true
 	}
 
 	// The complete official extra_vars object is rebuilt below regardless of
@@ -123,9 +126,9 @@ func ApplyOfficialChatFields(body []byte, modelName string, inputLength int, pro
 			role, _ := first["role"].(string)
 			trailingUser = role == "user"
 		}
-		// 当前 turn 的 user 消息带 agent / conversationRequestId；历史消息
-		// 保留它们原有的值（官方 resume 抓包也是旧消息保留旧 requestId）。
-		for i := len(messages) - 1; i >= 0; i-- {
+		// 当前 turn 的 user 消息带 agent / conversationRequestId（仅 CLI 抓包
+		// 形态；AppCompat 插件形态不发这两个消息级字段）。
+		for i := len(messages) - 1; !profile.AppCompat && i >= 0; i-- {
 			message, ok := messages[i].(map[string]any)
 			if !ok {
 				continue
@@ -144,7 +147,7 @@ func ApplyOfficialChatFields(body []byte, modelName string, inputLength int, pro
 			}
 			break
 		}
-	} else {
+	} else if !profile.AppCompat {
 		// No messages: still emit the official extra_vars object so a malformed
 		// body is not silently made half-official.
 		changed = true
@@ -154,23 +157,46 @@ func ApplyOfficialChatFields(body []byte, modelName string, inputLength int, pro
 	if model == "" {
 		model = modelName
 	}
-	contextWindowID := harnessContextWindowID(conversationID, convReqID)
-	extraVars := map[string]any{
-		"harnessMetadata": buildHarnessMetadata(profile.CLIVersion, stepIndex, contextWindowID, 0),
-	}
-	if profile.GrowthEvent {
-		eventID := conversationID
-		if eventID == "" {
-			eventID = randomUUIDv4()
+	if profile.AppCompat {
+		// WorkBuddy AI 的插件形态会在 extra_vars 里补 growthEvent + initiator，
+		// 保留调用方已有字段；中国版插件不碰 extra_vars。
+		if profile.GrowthEvent {
+			extraVars := map[string]any{}
+			if existing, ok := obj["extra_vars"].(map[string]any); ok {
+				for k, v := range existing {
+					extraVars[k] = v
+				}
+			}
+			eventID := conversationID
+			if eventID == "" {
+				eventID = randomUUIDv4()
+			}
+			extraVars["growthEvent"] = buildGrowthEventWithID(model, inputLength, eventID)
+			if v, ok := extraVars["initiator"]; !ok || v == nil {
+				extraVars["initiator"] = "user"
+			}
+			obj["extra_vars"] = extraVars
+			changed = true
 		}
-		extraVars["growthEvent"] = buildGrowthEventWithID(model, inputLength, eventID)
+	} else {
+		contextWindowID := harnessContextWindowID(conversationID, convReqID)
+		extraVars := map[string]any{
+			"harnessMetadata": buildHarnessMetadata(profile.CLIVersion, stepIndex, contextWindowID, 0),
+		}
+		if profile.GrowthEvent {
+			eventID := conversationID
+			if eventID == "" {
+				eventID = randomUUIDv4()
+			}
+			extraVars["growthEvent"] = buildGrowthEventWithID(model, inputLength, eventID)
+		}
+		if trailingUser {
+			extraVars["initiator"] = "user"
+			extraVars["interactionType"] = "prompt"
+		}
+		obj["extra_vars"] = extraVars
+		changed = true
 	}
-	if trailingUser {
-		extraVars["initiator"] = "user"
-		extraVars["interactionType"] = "prompt"
-	}
-	obj["extra_vars"] = extraVars
-	changed = true
 
 	if !changed {
 		return body

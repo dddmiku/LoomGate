@@ -50,7 +50,15 @@ import (
 // "This conversation is powered by <Model> ..."（6/6 抓包都是这句，
 // 因为它是运行时拼的，所以在 asar 里搜不到）。这里用静态句是因为网关不知道
 // 上游会怎么渲染模型名；两句都能通过校验，静态句更简单也更稳定。
-const officialSystemLine = "You are a helpful assistant. You are an expert in programming."
+// 2026-12-19 对照 Magpie WorkBuddy 插件（实测可用）：默认 system 句是
+// "You are a helpful assistant."；被拒的 system 内容以 <instructions> 标签
+// 搬进第一条 user 消息。
+const officialSystemLine = "You are a helpful assistant."
+
+const (
+	instructionsOpen  = "<instructions>\n"
+	instructionsClose = "\n</instructions>"
+)
 
 // FlattenSystemIntoUser 把 messages 开头连续的 system/developer 内容并入第一条 user。
 //
@@ -141,7 +149,7 @@ func FlattenSystemIntoUser(body []byte) []byte {
 	// 而是作为独立的 text part 前置（与官方“上下文块 + 用户问题”两段结构一致）。
 	systemText := ""
 	if !officialOnly && merged != "" {
-		systemText = merged
+		systemText = instructionsOpen + merged + instructionsClose
 	}
 	// 中段 system/developer 按 Magpie 的包络转成 user，并尽量与紧随其后的
 	// user 合并：既不改写此前的前缀，也不产生连续两条 user。

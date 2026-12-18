@@ -46,7 +46,7 @@
     "user_agent": "",
     "client_version": "",
     "cli_version": "",
-    "presentation": "cli",
+    "presentation": "app",
     "device_token": "",
     "device_token_file": "",
     "device_token_cn": "",

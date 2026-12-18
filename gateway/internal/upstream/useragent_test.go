@@ -40,7 +40,7 @@ func TestUserAgentDefaultEmptyKeepsClientUA(t *testing.T) {
 				}
 				return err
 			},
-			wantUA: chatCNCliUA,
+			wantUA: chatCNAppUA,
 		},
 		{
 			name: "billing_report",
@@ -176,8 +176,8 @@ func TestUserAgentDefaultWorkBuddyShape(t *testing.T) {
 	if status != 200 || err != nil {
 		t.Fatalf("chat: status=%d err=%v", status, err)
 	}
-	if ua := c.chatLastUA(); ua != chatCNCliUA {
-		t.Errorf("chat UA = %q want %q", ua, chatCNCliUA)
+	if ua := c.chatLastUA(); ua != chatCNAppUA {
+		t.Errorf("chat UA = %q want %q", ua, chatCNAppUA)
 	}
 	if rc != nil {
 		rc.Close()

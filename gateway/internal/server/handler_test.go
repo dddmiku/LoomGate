@@ -2378,7 +2378,7 @@ func TestCustomModePreservesUserText(t *testing.T) {
 	// （见 internal/upstream/system_flatten.go）。因此这里断言：
 	//   1) 恰好一条 system，且内容是官方固定句；
 	//   2) 自定义提示词与用户正文都完整保留在 user 里，未被额外改写。
-	official := "You are a helpful assistant. You are an expert in programming."
+	official := "You are a helpful assistant."
 	var systemCount int
 	var allUser string
 	for _, m := range msgs {
@@ -2549,7 +2549,7 @@ func TestNewHandlerPromptDefaultPassthrough(t *testing.T) {
 	// 2026-11-06：出站 system 恒为官方固定句，客户端 system 内容被扁平化进
 	// 第一条 user（见 internal/upstream/system_flatten.go）。透传语义因此改为
 	// 「客户端 system 文本逐字保留在 user 里」，而不是「system 角色原样」。
-	official := "You are a helpful assistant. You are an expert in programming."
+	official := "You are a helpful assistant."
 	sysCount := 0
 	var allUser string
 	for _, m := range msgs {

@@ -131,10 +131,11 @@ type Config struct {
 		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（对齐官方内置 CLI
 		// 2.181.0）；显式配置则随配置走。
 		CliVersion string `json:"cli_version"`
-		// Presentation 出站 chat 的官方形态。生产配置默认 "cli"（独立 CLI，
-		// 无 X-Client-* / growthEvent / Turing token）；"desktop"（桌面宿主启动
-		// 的 CLI，带 X-Client-* / 桌面 IDE 头 / growthEvent，需要同设备
-		// device_token）可选。
+		// Presentation 出站 chat 的客户端形态。默认 "app"：对齐 Magpie
+		// WorkBuddy 插件实测可用的桌面 CLI 形态（WorkBuddy UA、X-IDE=WorkBuddy、
+		// X-Agent-Runtime=local-agent、X-Private-Data=true，不发 X-Client-*/
+		// ACP/Core/Feature/baggage/trace）；"cli" 为独立 CLI 抓包形态；
+		// "desktop" 为桌面宿主形态（需要同设备 device_token）。
 		Presentation string `json:"presentation"`
 
 		// ChannelDumpDir 渠道拒绝（11128）时的**完整出站报文**落盘目录。
@@ -320,10 +321,10 @@ func Default() *Config {
 	// （upstream.Client 的 attributionClientName 空值也回落 WorkBuddy，双保险）；
 	// 显式 client_name="SaaS" 还原旧行为。
 	c.Upstream.ClientName = "WorkBuddy"
-	// 服务端没有桌面宿主 RPC（同设备 Turing device token / ACP / 桌面 prompt
-	// 元数据），默认对齐可完整复现的官方独立 CLI（headless）。桌面宿主形态可
-	// 显式配 presentation="desktop"，但必须同时提供同设备生成的 device token。
-	c.Upstream.Presentation = "cli"
+	// 默认对齐 Magpie WorkBuddy 插件实测可用的桌面 CLI 形态（无需 Turing token）。
+	// 独立 CLI 抓包形态可显式配 presentation="cli"；桌面宿主形态可配
+	// presentation="desktop"，但必须同时提供同设备生成的 device token。
+	c.Upstream.Presentation = "app"
 	c.Features.SanitizeBlacklistFingerprints = false
 	c.Prompt.Mode = "passthrough" // 缺省 passthrough：默认透传客户端原始 system；显式配置 custom 仍可覆盖回替换
 	c.Pool.MaxInFlight = 3

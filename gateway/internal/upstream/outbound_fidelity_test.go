@@ -163,7 +163,7 @@ func TestOutboundPrivateDataByRealm(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := mustRequest(t)
-			c := &Client{}
+			c := &Client{Presentation: "cli"}
 			c.ChatHeaders(req, tc.auth, "", officialChatMetaForTest())
 			want := "false"
 			if tc.name == "global" {
@@ -237,7 +237,7 @@ func TestOutboundHeaderValues(t *testing.T) {
 
 	gl := mustRequest(t)
 	c.ChatHeaders(gl, &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.workbuddy.ai"}, "", officialChatMetaForTest())
-	if got, want := gl.Header.Get("User-Agent"), "WorkBuddy/5.12.5 WorkBuddy/5.12.5 CLI/2.181.0"; got != want {
+	if got, want := gl.Header.Get("User-Agent"), "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
 		t.Errorf("global UA = %q want %q", got, want)
 	}
 	if got := gl.Header.Get("X-Client-Product"); got != "workbuddy-ai" {
@@ -320,17 +320,18 @@ func TestOutboundStandaloneCLIProfile(t *testing.T) {
 	}
 }
 
-// TestOutboundEmptyPresentationDefaultsToCLI 生产配置没有 presentation 字段时的
-// 默认形态必须是独立 CLI：账号由 cmd/login 的 platform=CLI 设备授权签发，且
-// 桌面宿主形态缺少 X-Device-Token 会形成高风险组合（2026-12-19 线上封号波）。
-func TestOutboundEmptyPresentationDefaultsToCLI(t *testing.T) {
+// TestOutboundEmptyPresentationDefaultsToApp 生产配置没有 presentation 字段时
+// 默认形态对齐 Magpie WorkBuddy 插件实测可用形态：WorkBuddy UA、
+// X-IDE=WorkBuddy、X-Agent-Runtime=local-agent、X-Private-Data=true，
+// 不发 X-Client-*/Core/Feature/baggage/trace/device token。
+func TestOutboundEmptyPresentationDefaultsToApp(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		auth *auth.Auth
 		ua   string
 	}{
-		{"cn", &auth.Auth{AccessToken: "at", UID: "u", Domain: "www.codebuddy.cn"}, chatCNCliUA},
-		{"global", &auth.Auth{AccessToken: "at", UID: "u", Domain: "www.workbuddy.ai"}, chatGlobalCliUA},
+		{"cn", &auth.Auth{AccessToken: "at", UID: "u", Domain: "www.codebuddy.cn"}, chatCNAppUA},
+		{"global", &auth.Auth{AccessToken: "at", UID: "u", Domain: "www.workbuddy.ai"}, chatGlobalAppUA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := mustRequest(t)
@@ -339,27 +340,42 @@ func TestOutboundEmptyPresentationDefaultsToCLI(t *testing.T) {
 			if got := req.Header.Get("User-Agent"); got != tc.ua {
 				t.Errorf("UA = %q want %q", got, tc.ua)
 			}
-			if got := req.Header.Get("X-Agent-Runtime"); got != "other" {
-				t.Errorf("X-Agent-Runtime = %q want other", got)
+			if got := req.Header.Get("X-Agent-Runtime"); got != "local-agent" {
+				t.Errorf("X-Agent-Runtime = %q want local-agent", got)
 			}
 			if got := req.Header.Get("X-Client-Product"); got != "" {
-				t.Errorf("默认 CLI 不应发送 X-Client-Product，得到 %q", got)
+				t.Errorf("默认 App 形态不应发送 X-Client-Product，得到 %q", got)
 			}
 			if got := req.Header.Get("X-Device-Token"); got != "" {
-				t.Errorf("默认 CLI 不应发送 X-Device-Token，得到 %q", got)
+				t.Errorf("默认 App 形态不应发送 X-Device-Token，得到 %q", got)
 			}
-			if tc.name == "cn" && req.Header.Get("X-Feature-Module") != "cli_local" {
-				t.Errorf("X-Feature-Module = %q want cli_local", req.Header.Get("X-Feature-Module"))
+			if req.Header.Get("X-Agent-Core") != "" {
+				t.Errorf("默认 App 形态不应发送 X-Agent-Core")
+			}
+			if _, ok := req.Header["X-Feature-Module"]; ok {
+				t.Errorf("默认 App 形态不应发送 X-Feature-Module")
+			}
+			if got := req.Header.Get("X-Private-Data"); got != "true" {
+				t.Errorf("X-Private-Data = %q want true", got)
+			}
+			if got := req.Header.Get("X-Stainless-Timeout"); got != "1200" {
+				t.Errorf("X-Stainless-Timeout = %q want 1200", got)
+			}
+			if req.Header.Get("X-Root-Request-ID") != "" {
+				t.Error("默认 App 形态不应发送 X-Root-Request-ID")
 			}
 			if tc.name == "global" {
 				if _, ok := req.Header["baggage"]; ok {
-					t.Error("5.12.5 裸 CLI 不应发送 baggage")
+					t.Error("默认 App 形态不应发送 baggage")
 				}
 			}
 		})
 	}
-	if p := (&Client{}).officialProfileForRealm(false); p.Presentation != "cli" || p.GrowthEvent {
-		t.Errorf("默认 profile = %+v want cli without growthEvent", p)
+	if p := (&Client{}).officialProfileForRealm(false); p.Presentation != "app" || !p.AppCompat || p.GrowthEvent {
+		t.Errorf("默认 profile = %+v want app without CN growthEvent", p)
+	}
+	if p := (&Client{}).officialProfileForRealm(true); p.Presentation != "app" || !p.GrowthEvent {
+		t.Errorf("默认 global profile = %+v want app with growthEvent", p)
 	}
 	if p := (&Client{Presentation: "desktop"}).officialProfileForRealm(true); p.Presentation != "desktop" || p.PrivateData != "false" || p.FeatureValue != "local-task" {
 		t.Errorf("desktop profile = %+v want explicit desktop values", p)

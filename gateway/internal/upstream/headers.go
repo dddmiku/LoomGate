@@ -116,7 +116,11 @@ func (c *Client) cliVersionForRealm(global bool) string {
 // global 发 `workbuddy-ai`（来自 5.8.x 抓包），在当前版本上是官方不会产生的形态。
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
 	version := c.clientVersion(a)
-	return "WorkBuddy/" + version + " WorkBuddy/" + version +
+	platform := "WorkBuddy"
+	if a != nil && a.IsGlobal() {
+		platform = "workbuddy-ai"
+	}
+	return "WorkBuddy/" + version + " " + platform + "/" + version +
 		" CLI/" + c.cliVersion(a)
 }
 
@@ -387,8 +391,11 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	// chat 路径裁剪成官方 SDK 形态（删 Origin/Referer/X-Machine-ID/X-Session-ID），
 	// 见 stripBrowserHeaders 注释。
 	stripBrowserHeaders(req)
-	// x-codebuddy-request:1 在独立 CLI 与桌面宿主两条链路的模型请求里都存在
-	// （2026-12-19 抓包），由 CommonHeaders 统一设置，这里不再按形态删除。
+	// Magpie WorkBuddy 插件实测工作形态不发 x-codebuddy-request；cli/desktop
+	// 形态保留 CommonHeaders 设置的该头。
+	if profile.AppCompat {
+		req.Header.Del("X-CodeBuddy-Request")
+	}
 	// chat 流式 Accept 覆盖 CommonHeaders 的非流式默认（D6）。
 	//
 	// 2026-10-31 修正：官方 chat 请求的 Accept **恒为 `application/json`**，
@@ -441,7 +448,7 @@ func (c *Client) ChatHeaders(req *http.Request, a *auth.Auth, clientIP string, m
 	// 意图/角色头与 SDK 指纹头：官方 CLI 每条模型请求固定携带（见两个 injector 注释，
 	// 取值来自 2026-09-17 国际版客户端抓包）。补齐后网关出站头组与官方客户端同形。
 	c.injectAgentIntentHeaders(req, profile)
-	c.injectSDKFingerprintHeaders(req)
+	c.injectSDKFingerprintHeaders(req, profile)
 	// ACP/隐私声明头：仅桌面 ACP 宿主链路转发；普通主会话按官方默认不发
 	// X-Private-Data。见 injectACPHeaders 注释。
 	c.injectACPHeaders(req, a, meta, profile)
@@ -480,11 +487,16 @@ func (c *Client) injectConversationHeaders(req *http.Request, meta ChatMeta, pro
 	conversationID := officialConversationID(meta.ConversationID)
 	req.Header.Set("X-Conversation-ID", conversationID)
 	req.Header.Set("X-Conversation-Request-ID", convReqID)
-	req.Header.Set("X-Root-Request-ID", convReqID)
 	// 官方 CLI 5.13.1/5.12.5：X-Request-ID 与 X-Conversation-Message-ID 同值，
 	// 均为小写 32 hex UUIDv7、无横线；Conversation-ID 才是带横线 UUID。
 	req.Header.Set("X-Conversation-Message-ID", messageID)
 	req.Header.Set("X-Request-ID", messageID)
+	if profile.AppCompat {
+		// Magpie WorkBuddy 插件（实测可用形态）只发会话/轮次/消息四个 ID，
+		// 不发 X-Root-Request-ID、trace/B3 和 baggage。
+		return
+	}
+	req.Header.Set("X-Root-Request-ID", convReqID)
 	// 官方 trace/span 是随机独立值，不能从 conversationRequestId/messageID
 	// 派生（上游可直接把确定性关系当指纹）。每次出站生成新的 trace/span。
 	traceID := randomHex(16)
@@ -781,7 +793,7 @@ func acpConnectionID(raw string) string {
 // 独立 CLI 与桌面宿主启动的 CLI 都带这 7 个头；桌面 VLM main 进程的
 // applyGatewayHeaders 不带，但它不是 /v2/chat/completions 的模型请求路径。
 // 取值来自 2026-12-19 官方本地抓包（5.13.1/5.12.5 一致）。
-func (c *Client) injectSDKFingerprintHeaders(req *http.Request) {
+func (c *Client) injectSDKFingerprintHeaders(req *http.Request, profile officialProfile) {
 	req.Header.Set("x-stainless-arch", officialSDKArch)
 	req.Header.Set("x-stainless-lang", officialSDKLanguage)
 	req.Header.Set("x-stainless-os", officialSDKOS)
@@ -789,6 +801,9 @@ func (c *Client) injectSDKFingerprintHeaders(req *http.Request) {
 	req.Header.Set("x-stainless-retry-count", officialSDKRetryCount)
 	req.Header.Set("x-stainless-runtime", officialSDKRuntime)
 	req.Header.Set("x-stainless-runtime-version", officialSDKRuntimeVersion)
+	if profile.AppCompat {
+		req.Header.Set("X-Stainless-Timeout", "1200")
+	}
 }
 
 // injectClientIdentityHeaders 模拟桌面宿主通过 CODEBUDDY_CUSTOM_HEADERS 注入的

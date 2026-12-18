@@ -99,6 +99,48 @@ func TestApplyOfficialChatFieldsFillsMissing(t *testing.T) {
 	}
 }
 
+// App 形态对齐 Magpie WorkBuddy 插件：不注入 CLI 抓包专有字段，global 只补
+// extra_vars.growthEvent + initiator，CN 不碰 extra_vars。
+func TestApplyOfficialChatFieldsAppCompat(t *testing.T) {
+	body := []byte(`{"model":"deepseek-v4.1-flash","reasoning_effort":"high","messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"}],"stream":true}`)
+	meta := officialTestMeta()
+	global := (&Client{}).officialProfileForRealm(true)
+	out := ApplyOfficialChatFields(body, "", 0, global, meta)
+	obj := decodeOfficial(t, out)
+	for _, key := range []string{"temperature", "verbosity", "reasoning_summary", "cache_retention"} {
+		if _, ok := obj[key]; ok {
+			t.Errorf("App 形态不应补 CLI 字段 %s", key)
+		}
+	}
+	ev, ok := obj["extra_vars"].(map[string]any)
+	if !ok {
+		t.Fatalf("global App 形态缺少 extra_vars")
+	}
+	if _, ok := ev["harnessMetadata"]; ok {
+		t.Error("App 形态不应发送 harnessMetadata")
+	}
+	if _, ok := ev["growthEvent"].(string); !ok {
+		t.Errorf("global App 形态应补 growthEvent, got %T", ev["growthEvent"])
+	}
+	if ev["initiator"] != "user" {
+		t.Errorf("global App 形态 initiator = %v want user", ev["initiator"])
+	}
+	msgs := obj["messages"].([]any)
+	last := msgs[len(msgs)-1].(map[string]any)
+	if _, ok := last["agent"]; ok {
+		t.Error("App 形态不应补消息级 agent")
+	}
+	if _, ok := last["conversationRequestId"]; ok {
+		t.Error("App 形态不应补消息级 conversationRequestId")
+	}
+
+	cn := (&Client{}).officialProfileForRealm(false)
+	cnOut := decodeOfficial(t, ApplyOfficialChatFields(body, "", 0, cn, meta))
+	if _, ok := cnOut["extra_vars"]; ok {
+		t.Error("CN App 形态不应新增 extra_vars")
+	}
+}
+
 func TestApplyOfficialChatFieldsKeepsExplicitTopLevelValues(t *testing.T) {
 	body := []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":0,"reasoning_effort":"low",` +
 		`"verbosity":"low","cache_retention":"short","extra_vars":{"initiator":"system","growthEvent":"stale"}}`)
@@ -202,6 +244,7 @@ func TestRandomUUIDv4Shape(t *testing.T) {
 // 非官方的 prompt_cache_key 被移除。
 func TestOfficialFieldsInOutboundPipeline(t *testing.T) {
 	c := New()
+	c.Presentation = "cli"
 	body := []byte(`{"model":"deepseek-v4.1-flash","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}],"stream":true,"prompt_cache_key":"client-key"}`)
 	out := c.prepareBody(body, "cn", "uid-12345678", "conv-1")
 	obj := decodeOfficial(t, out)

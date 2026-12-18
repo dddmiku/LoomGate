@@ -17,7 +17,7 @@ var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4
 func TestChatHeadersConversationFullMeta(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	req := mustRequest(t)
-	c := &Client{}
+	c := &Client{Presentation: "cli"}
 	meta := ChatMeta{
 		ConversationID:        session.NewUUIDv4Hyphenated(),
 		ConversationRequestID: session.NewMessageID(),
@@ -79,7 +79,7 @@ func TestChatHeadersConversationFullMeta(t *testing.T) {
 func TestChatHeadersConversationNoConvID(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	req := mustRequest(t)
-	c := &Client{}
+	c := &Client{Presentation: "cli"}
 	c.ChatHeaders(req, a, "", ChatMeta{ConversationRequestID: "convreq-1"})
 
 	gotConv := req.Header.Get("X-Conversation-ID")
@@ -105,7 +105,7 @@ func TestChatHeadersConversationNoConvID(t *testing.T) {
 func TestChatHeadersConversationEmptyMeta(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	req := mustRequest(t)
-	c := &Client{}
+	c := &Client{Presentation: "cli"}
 	c.ChatHeaders(req, a, "", ChatMeta{})
 
 	convReqID := req.Header.Get("X-Conversation-Request-ID")
@@ -127,7 +127,7 @@ func TestChatHeadersConversationEmptyMeta(t *testing.T) {
 func TestChatHeadersConversationInvalidConvReqID(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
 	req := mustRequest(t)
-	c := &Client{}
+	c := &Client{Presentation: "cli"}
 	bad := "convreq-abc-123"
 	c.ChatHeaders(req, a, "", ChatMeta{ConversationRequestID: bad})
 

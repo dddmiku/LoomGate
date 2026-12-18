@@ -11,7 +11,7 @@ import (
 // chat/billing/refresh 三类出站均覆盖。
 func TestCommonHeadersCodeBuddyRequest(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
-	c := &Client{}
+	c := &Client{Presentation: "cli"}
 
 	// chat 路径
 	req := mustRequest(t)
@@ -32,6 +32,12 @@ func TestCommonHeadersCodeBuddyRequest(t *testing.T) {
 	c.RefreshHeaders(req3, a)
 	if got := req3.Header.Get("X-CodeBuddy-Request"); got != "1" {
 		t.Errorf("refresh X-CodeBuddy-Request = %q want %q", got, "1")
+	}
+	// 默认 App 形态对齐 Magpie WorkBuddy 插件，不发 x-codebuddy-request。
+	appReq := mustRequest(t)
+	(&Client{}).ChatHeaders(appReq, a, "", ChatMeta{})
+	if got := appReq.Header.Get("X-CodeBuddy-Request"); got != "" {
+		t.Errorf("app chat X-CodeBuddy-Request = %q want absent", got)
 	}
 }
 

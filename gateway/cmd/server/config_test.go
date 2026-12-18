@@ -759,8 +759,8 @@ func TestUpstreamVersionConfig(t *testing.T) {
 	if c2, err := Load(""); err != nil || c2.Upstream.ClientVersion != "" || c2.Upstream.CliVersion != "" {
 		t.Errorf("default versions=%q/%q want empty (err=%v)", c2.Upstream.ClientVersion, c2.Upstream.CliVersion, err)
 	}
-	if cDefault, err := Load(""); err != nil || cDefault.Upstream.Presentation != "cli" {
-		t.Errorf("default presentation=%q want cli (err=%v)", cDefault.Upstream.Presentation, err)
+	if cDefault, err := Load(""); err != nil || cDefault.Upstream.Presentation != "app" {
+		t.Errorf("default presentation=%q want app (err=%v)", cDefault.Upstream.Presentation, err)
 	}
 	// env 覆盖。
 	t.Setenv("WB2A_CLIENT_VERSION", "7.0.0")
