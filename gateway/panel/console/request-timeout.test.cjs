@@ -18,6 +18,11 @@ test('migration preflight gets a budget at least as large as the server-side 120
   assert.ok(requestTimeout('migration/preflight') >= 120000);
   assert.equal(requestTimeout('migration/preflight'), 120000);
 });
+test('credit refresh waits for the server-side credit query budget', () => {
+  const {requestTimeout} = seam();
+  assert.ok(requestTimeout('credit') >= 120000);
+  assert.equal(requestTimeout('credit'), 125000);
+});
 test('ordinary reads keep the short budget and cannot hang the page', () => {
   const {requestTimeout} = seam();
   assert.equal(requestTimeout('workbench'), 18000);

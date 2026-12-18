@@ -197,7 +197,7 @@
   function heading(actions='') { const r=routes[state.route]; return `<div class="page-heading"><div><h1>${r[1]}</h1><p>${r[2]}</p></div><div class="actions">${actions}</div></div>`; }
   function table(headers, rows) { return `<div class="table-wrap"><table class="responsive"><thead><tr>${headers.map(x=>`<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map((cell,i)=>`<td data-label="${esc(headers[i])}"><div>${cell}</div></td>`).join('')}</tr>`).join('')}</tbody></table></div>`; }
   class APIError extends Error { constructor(code,status,detail='') { super(detail || errorLabels[code] || (status===403?'没有执行此操作的权限，请重新登录。':status===429?'请求过于频繁，请稍后重试。':'请求未完成，请检查服务状态后重试。')); this.code=code; this.status=status; } }
-  function requestTimeout(path){return path==='connections/start'||path==='connections/step'?40000:path==='migration/preflight'?120000:path==='update/check'?65000:18000;}
+  function requestTimeout(path){return path==='connections/start'||path==='connections/step'?40000:path==='migration/preflight'?120000:path==='credit'?125000:path==='update/check'?65000:18000;}
   function timeoutErrorCode(path){return path==='migration/preflight'?'migration_timeout':'catalog_timeout';}
   async function api(path, {body, signal=state.controller?.signal, allowNotOK=false} = {}) {
     const controller=new AbortController(), abort=()=>controller.abort();
@@ -508,7 +508,7 @@
     const generation=state.version;
     state.accountActivity=new Map();state.accountActivityStatus='loading';state.accountActivityPartial=false;
     const showsCredits=['workbuddy','trae','autoclaw'].includes(selected);
-    installViewContent(heading((showsCredits?button('reload','刷新积分','','quiet'):'')+button('connect-account','添加账号','','primary'))+
+    installViewContent(heading((showsCredits?button('credit-refresh','刷新积分','','quiet'):'')+button('connect-account','添加账号','','primary'))+
       `<div class="context-bar scope-toolbar">${providerFilter('account-provider',selected)}<label class="search"><span class="sr-only">搜索昵称或账号标识</span><input id="account-search" placeholder="搜索昵称或账号标识"></label><div id="account-realm" class="realm-filter" role="group" aria-label="区域筛选"></div><div id="account-usable" class="realm-filter" role="group" aria-label="按可用性筛选"></div><label class="account-sort">排序<select id="account-sort"><option value="limit">解除限流时间</option><option value="name">昵称</option></select></label></div><div id="account-credit-summary"></div><div id="account-list" class="loading">正在读取账号…</div>`);
     bindProviderFilter('account-provider',value=>{state.accountProvider=value;state.accountRealm='';state.accountUsable='';});
     let snapshot;
@@ -2016,7 +2016,7 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
 
   async function creditsPage(){
     const generation = state.version;
-    installViewContent(heading(button('reload','刷新积分','','quiet')) +
+    installViewContent(heading(button('credit-refresh','刷新积分','','quiet')) +
       `<div id="credits-head" class="exp-hd"></div><div id="credits-bars" class="exp-bars"></div>` +
       // 45 个账号一屏翻不完：给域筛选 + 搜索 + 排序。默认按「7 天内到期」降序，
       // 因为这一页的目的就是找「哪个号的分要先作废」。
@@ -2226,6 +2226,18 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
     const index=element.dataset.taskIndex!==undefined?Number(element.dataset.taskIndex):Number(element.dataset.index);
     if(name==='task-back'){const kind='task';$('#'+kind+'-browser').classList.remove('detail-open');$('#'+kind+'-browser [aria-selected=true]')?.focus();return;}
     if(name==='close'){closeDialog();return;}
+    if(name==='credit-refresh'){
+      if(element.disabled)return;
+      element.disabled=true;
+      try{
+        const data=await api('credit',{body:{},signal:null});
+        if(data?.credit?.error)toast('积分刷新失败：'+data.credit.error);
+        else toast('积分已刷新。');
+        await reload();
+      }catch(e){toast(e instanceof APIError?e.message:'积分刷新失败，请稍后重试。');}
+      finally{if(element.isConnected)element.disabled=false;}
+      return;
+    }
     if(name==='reload'){await reload(['providers','overview'].includes(state.route));return;}
     if(name==='theme'){toggleTheme();return;}
     if(name==='provider-accounts'){state.accountProvider=element.dataset.provider;location.hash='accounts';return;}
