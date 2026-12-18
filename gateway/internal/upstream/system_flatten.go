@@ -52,14 +52,6 @@ import (
 // 上游会怎么渲染模型名；两句都能通过校验，静态句更简单也更稳定。
 const officialSystemLine = "You are a helpful assistant. You are an expert in programming."
 
-// flattenSystemMarker 包在并入 user 的系统指令前的分隔标记。
-// 用中文方括号而非 XML/Markdown 结构：上游对 `<system-reminder>` 这类标签有自己的
-// 处理，用纯文本标记不会与它的解析规则冲突。
-const flattenSystemMarker = "【以下是本轮的系统指令，请照此执行】"
-
-// flattenUserMarker 用户正文与系统指令之间的分隔标记。
-const flattenUserMarker = "【用户消息】"
-
 // FlattenSystemIntoUser 把 messages 开头连续的 system/developer 内容并入第一条 user。
 //
 // 结构变换：
@@ -145,9 +137,11 @@ func FlattenSystemIntoUser(body []byte) []byte {
 	out := make([]any, 0, len(rawMsgs)+1)
 	out = append(out, map[string]any{"role": "system", "content": officialSystemLine})
 
-	prefix := ""
+	// 官方 CLI 的 user.content 是 text part 数组；系统指令不再加中文分隔标记，
+	// 而是作为独立的 text part 前置（与官方“上下文块 + 用户问题”两段结构一致）。
+	systemText := ""
 	if !officialOnly && merged != "" {
-		prefix = flattenSystemMarker + "\n" + merged + "\n\n" + flattenUserMarker + "\n"
+		systemText = merged
 	}
 	// 中段 system/developer 按 Magpie 的包络转成 user，并尽量与紧随其后的
 	// user 合并：既不改写此前的前缀，也不产生连续两条 user。
@@ -155,7 +149,7 @@ func FlattenSystemIntoUser(body []byte) []byte {
 	// attached 记录系统指令是否**真的**挂到了第一条 user 上。
 	// 挂不上（content 是数字/布尔等无法前置的形态）时，改为在它前面插入一条
 	// 独立的 user 消息承载指令——绝不带着「system 已删、指令没落地」的结果出去。
-	attached := prefix == ""
+	attached := systemText == ""
 	leading = true
 	for i, raw := range rawMsgs {
 		msg, ok := raw.(map[string]any)
@@ -189,7 +183,7 @@ func FlattenSystemIntoUser(body []byte) []byte {
 		}
 		if pendingReminder != "" {
 			if role == "user" {
-				if mergedContent, changed := prependToContent(msg["content"], pendingReminder); changed {
+				if mergedContent, changed := prependTextPart(msg["content"], pendingReminder); changed {
 					msg = cloneMessage(msg)
 					msg["content"] = mergedContent
 					pendingReminder = ""
@@ -203,15 +197,17 @@ func FlattenSystemIntoUser(body []byte) []byte {
 				pendingReminder = ""
 			}
 		}
-		if i == firstUser && prefix != "" {
-			mergedContent, changed := prependToContent(msg["content"], prefix)
+		if i == firstUser && systemText != "" {
+			mergedContent, changed := prependTextPart(msg["content"], systemText)
 			if changed {
 				msg = cloneMessage(msg)
 				msg["content"] = mergedContent
 				attached = true
 			} else {
 				// 承载不了就另起一条，保持顺序：新 user 在原 user 之前。
-				out = append(out, map[string]any{"role": "user", "content": prefix})
+				out = append(out, map[string]any{"role": "user", "content": []any{
+					map[string]any{"type": "text", "text": systemText},
+				}})
 				attached = true
 			}
 		}
@@ -262,21 +258,25 @@ func messageText(content any) string {
 	return ""
 }
 
-// prependToContent 把 prefix 前置到一条消息的 content 上。
-// 字符串直接拼；part 数组则插入一个前置 text part（保持其它 part 的类型与顺序）。
-// 返回 (新 content, 是否改动)。
-func prependToContent(content any, prefix string) (any, bool) {
+// prependTextPart 把 text 作为前置 text part 挂到消息 content 上。
+// 官方 user.content 是 text part 数组：字符串会转成 [前置 text, 原 text]，
+// 已有 part 数组则只前置一个 text part（保持图片等其它 part 的类型与顺序）。
+func prependTextPart(content any, text string) (any, bool) {
+	if strings.TrimSpace(text) == "" {
+		return content, false
+	}
+	part := map[string]any{"type": "text", "text": text}
 	switch v := content.(type) {
 	case nil:
-		// content:null 是合法的 chat 消息形态（实测网关自身接受）。
-		// 直接写成 prefix：指令落地，且原本就没有正文可丢。
-		return prefix, true
+		return []any{part}, true
 	case string:
-		return prefix + v, true
+		if v == "" {
+			return []any{part}, true
+		}
+		return []any{part, map[string]any{"type": "text", "text": v}}, true
 	case []any:
-		head := map[string]any{"type": "text", "text": prefix}
 		out := make([]any, 0, len(v)+1)
-		out = append(out, head)
+		out = append(out, part)
 		out = append(out, v...)
 		return out, true
 	}

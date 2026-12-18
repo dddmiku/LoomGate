@@ -1,3 +1,14 @@
+## v1.1.27 — 2026-12-19
+
+- 出站 user 消息改为官方 CLI 的 text part 数组形态：客户端 system/developer
+  指令不再拼中文分隔标记，而是作为独立的 text part 前置到 user.content
+  （与官方「上下文块 + 用户问题」两段结构一致）；继续把 system 内容移出
+  system 角色以规避 11128 渠道扫描。
+- `harnessMetadata.contextWindowId` 改为 UUIDv7（时间戳取自会话/轮次 UUID，
+  会话内稳定），对齐官方 CLI 的上下文窗口标识格式。
+- 更新相关单测：system 扁平化、responses 中段 developer、面板正文读取均兼容
+  text part 数组。
+
 ## v1.1.26 — 2026-12-19
 
 - 修复 v1.1.23 把 `X-Conversation-ID` 生成成 UUIDv4 的回归：官方 CLI 会话 ID 是

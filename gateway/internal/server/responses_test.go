@@ -954,7 +954,7 @@ func TestResponsesMidConversationDeveloperKeepsCachePrefix(t *testing.T) {
 		t.Fatalf("mid-conversation developer content was lost: %s", local)
 	}
 	localMessage := first[3].(map[string]any)
-	localContent, _ := localMessage["content"].(string)
+	localContent := testMessageText(localMessage["content"])
 	if !strings.Contains(localContent, "<system-reminder>") || !strings.Contains(localContent, "</system-reminder>") {
 		t.Fatalf("mid-conversation developer must be wrapped as a system reminder: %s", local)
 	}

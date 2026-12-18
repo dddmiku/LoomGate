@@ -2390,9 +2390,7 @@ func TestCustomModePreservesUserText(t *testing.T) {
 				t.Errorf("system content=%v want 官方固定句 %q", mm["content"], official)
 			}
 		case "user":
-			if text, ok := mm["content"].(string); ok {
-				allUser += text
-			}
+			allUser += testMessageText(mm["content"])
 		}
 	}
 	if systemCount != 1 {
@@ -2430,11 +2428,11 @@ func TestStatusRealmTotals(t *testing.T) {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
 	var body struct {
-		Total            int                    `json:"total"`
-		Healthy          int                    `json:"healthy"`
-		Cooling          int                    `json:"cooling"`
-		CreditsExhausted int                    `json:"credits_exhausted"`
-		Disabled         int                    `json:"disabled"`
+		Total            int                       `json:"total"`
+		Healthy          int                       `json:"healthy"`
+		Cooling          int                       `json:"cooling"`
+		CreditsExhausted int                       `json:"credits_exhausted"`
+		Disabled         int                       `json:"disabled"`
 		RealmTotals      map[string]map[string]int `json:"realm_totals"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -2563,9 +2561,7 @@ func TestNewHandlerPromptDefaultPassthrough(t *testing.T) {
 				t.Errorf("system content=%v want 官方固定句 %q", mm["content"], official)
 			}
 		case "user":
-			if text, ok := mm["content"].(string); ok {
-				allUser += text
-			}
+			allUser += testMessageText(mm["content"])
 		}
 	}
 	if sysCount != 1 {
@@ -2627,14 +2623,14 @@ func TestContentBlockedCustomIgnoresActiveDegrade(t *testing.T) {
 //   - 上游仍限流 → 探测确认仍被限流，记录保留（并如实回填新的解除时刻）。
 func TestProbeModelCoolingRecoversAndKeeps(t *testing.T) {
 	cases := []struct {
-		name     string
-		behavior func() (int, string, bool)
+		name        string
+		behavior    func() (int, string, bool)
 		wantCleared bool
 		wantLimited bool
 	}{
 		{
-			name:     "upstream recovered",
-			behavior: func() (int, string, bool) { return 200, sseOK, true },
+			name:        "upstream recovered",
+			behavior:    func() (int, string, bool) { return 200, sseOK, true },
 			wantCleared: true,
 			wantLimited: false,
 		},
@@ -2716,4 +2712,23 @@ func TestProbeModelCoolingKeepsAuthoritativeWindow(t *testing.T) {
 	if !ok || until.Sub(reset).Abs() > time.Second {
 		t.Errorf("条目应保持在上游墙钟 %v，实际 %v ok=%t", reset, until, ok)
 	}
+}
+
+// testMessageText 取消息 content 的纯文本：兼容字符串与官方 text part 数组。
+func testMessageText(content any) string {
+	switch v := content.(type) {
+	case string:
+		return v
+	case []any:
+		var b strings.Builder
+		for _, raw := range v {
+			if part, ok := raw.(map[string]any); ok {
+				if text, ok := part["text"].(string); ok {
+					b.WriteString(text)
+				}
+			}
+		}
+		return b.String()
+	}
+	return ""
 }

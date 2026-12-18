@@ -234,7 +234,15 @@ func harnessContextWindowID(conversationID, conversationRequestID string) string
 	sum := sha256.Sum256([]byte("wb2a-harness-context:" + seed))
 	var b [16]byte
 	copy(b[:], sum[:16])
-	b[6] = (b[6] & 0x0F) | 0x40
+	// 官方 contextWindowId 是 UUIDv7：前 48 位取会话/轮次 ID 自带的毫秒时间戳，
+	// 其余位由会话种子确定；这样格式与官方一致，又保持同一会话内稳定。
+	plain := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(seed)), "-", "")
+	if len(plain) == 32 && plain[12] == '7' {
+		if stamp, err := hex.DecodeString(plain[:12]); err == nil && len(stamp) == 6 {
+			copy(b[:6], stamp)
+		}
+	}
+	b[6] = (b[6] & 0x0F) | 0x70
 	b[8] = (b[8] & 0x3F) | 0x80
 	raw := hex.EncodeToString(b[:])
 	return raw[0:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]

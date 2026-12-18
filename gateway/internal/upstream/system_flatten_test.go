@@ -28,6 +28,25 @@ func flattenDecode(t *testing.T, raw []byte) map[string]any {
 	return obj
 }
 
+// flattenContentText 取消息 content 的纯文本：兼容字符串与官方 text part 数组。
+func flattenContentText(content any) string {
+	switch v := content.(type) {
+	case string:
+		return v
+	case []any:
+		var b strings.Builder
+		for _, raw := range v {
+			if part, ok := raw.(map[string]any); ok {
+				if text, ok := part["text"].(string); ok {
+					b.WriteString(text)
+				}
+			}
+		}
+		return b.String()
+	}
+	return ""
+}
+
 func msgRoles(obj map[string]any) []string {
 	raw, _ := obj["messages"].([]any)
 	out := make([]string, 0, len(raw))
@@ -65,15 +84,19 @@ func TestFlattenMovesSystemIntoUser(t *testing.T) {
 		t.Errorf("system 内容 = %q want 官方句", sysMsg["content"])
 	}
 	userMsg := msgs[1].(map[string]any)
-	userText := userMsg["content"].(string)
+	parts, ok := userMsg["content"].([]any)
+	if !ok || len(parts) < 2 {
+		t.Fatalf("user content = %#v want text part array", userMsg["content"])
+	}
+	userText := flattenContentText(userMsg["content"])
 	// 原始 system 文本必须完整保留在 user 里
 	for _, fragment := range []string{"You are Claude Code", "workspace root", "hi"} {
 		if !strings.Contains(userText, fragment) {
 			t.Errorf("user 里缺 %q: %s", fragment, userText)
 		}
 	}
-	if !strings.Contains(userText, flattenSystemMarker) {
-		t.Error("user 里缺系统指令标记")
+	if strings.Contains(userText, "【") || strings.Contains(userText, "】") {
+		t.Error("user 里不应再出现旧的中文分隔标记")
 	}
 	// 触发句绝不能还留在 system 里
 	if strings.Contains(sysMsg["content"].(string), "Claude Code") {
@@ -113,7 +136,7 @@ func TestFlattenMultipleSystemMessages(t *testing.T) {
 	if len(roles) != 2 {
 		t.Fatalf("角色序列 = %v want 2 条", roles)
 	}
-	userText := obj["messages"].([]any)[1].(map[string]any)["content"].(string)
+	userText := flattenContentText(obj["messages"].([]any)[1].(map[string]any)["content"])
 	if !strings.Contains(userText, "FIRST_PART") || !strings.Contains(userText, "SECOND_PART") {
 		t.Errorf("两段 system 未都保留: %s", userText)
 	}
@@ -133,7 +156,7 @@ func TestFlattenDeveloperRole(t *testing.T) {
 	if strings.Contains(string(out), `"developer"`) {
 		t.Error("developer 角色应被移除")
 	}
-	userText := obj["messages"].([]any)[1].(map[string]any)["content"].(string)
+	userText := flattenContentText(obj["messages"].([]any)[1].(map[string]any)["content"])
 	if !strings.Contains(userText, "DEV_INSTRUCTIONS") {
 		t.Error("developer 内容丢失")
 	}
@@ -166,14 +189,14 @@ func TestFlattenNullFirstUserContentKeepsInstructions(t *testing.T) {
 	if len(msgs) != 3 {
 		t.Fatalf("消息数 = %d want 3", len(msgs))
 	}
-	head, ok := msgs[1].(map[string]any)["content"].(string)
-	if !ok || !strings.Contains(head, "YOU_ARE_A_PIRATE") {
+	head := flattenContentText(msgs[1].(map[string]any)["content"])
+	if !strings.Contains(head, "YOU_ARE_A_PIRATE") {
 		t.Fatalf("null user 未承载系统指令: %#v", msgs[1])
 	}
 	if sys := msgs[0].(map[string]any)["content"].(string); strings.Contains(sys, "YOU_ARE_A_PIRATE") {
 		t.Error("system 里仍有客户端内容")
 	}
-	if tail := msgs[2].(map[string]any)["content"].(string); tail != "hi" {
+	if tail := flattenContentText(msgs[2].(map[string]any)["content"]); tail != "hi" {
 		t.Errorf("后续 user 被改: %q", tail)
 	}
 }
@@ -194,7 +217,7 @@ func TestFlattenUnsupportedFirstUserContentStillKeepsInstructions(t *testing.T) 
 		t.Fatalf("消息数 = %d want 3（官方 system + 指令 user + 原 user）", len(msgs))
 	}
 	head := msgs[1].(map[string]any)
-	if head["role"] != "user" || !strings.Contains(head["content"].(string), "MUST_NOT_VANISH") {
+	if head["role"] != "user" || !strings.Contains(flattenContentText(head["content"]), "MUST_NOT_VANISH") {
 		t.Fatalf("指令未落到独立 user: %#v", head)
 	}
 	orig := msgs[2].(map[string]any)
