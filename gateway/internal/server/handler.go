@@ -1856,15 +1856,12 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 轮级兜底聚合键：无会话键的客户端（OpenAI 兼容协议——dsh / Codex / Cherry
-	// Studio 等请求体里既无 conversationId 也无 metadata）sessKey 恒空，会话头族的
-	// 聚合主键此前只能逐请求新生成，agent 多轮在上游用量明细里仍是一条请求一条记录。
-	// 这里按 body 里最后一条 user 消息派生轮级键（同轮内所有上游调用同键）。
+	// 轮级键：无论客户端有没有显式会话标识，都按 body 里最后一条 user 消息
+	// 派生。官方 CLI 的 X-Conversation-Request-ID 是「每个 user request 一个
+	// 新 UUIDv7」；同一 user request 内的 tool call/重试复用，下一条用户消息
+	// 必须换新。不能用会话级 sessKey 直接充当请求级 ID。
 	// 必须在下方 prompt.Rewrite / rewriteModel 之前取——改写会动 messages 内容。
-	turnKey := ""
-	if sessKey == "" {
-		turnKey = session.ScopeKey(st.keyID, session.TurnKey(body))
-	}
+	turnKey := session.ScopeKey(st.keyID, session.TurnKey(body))
 
 	// 在途租约：成功选中即占名额；函数出口（含成功 return 与 panic）统一释放。
 	var heldUID string
@@ -1931,33 +1928,27 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 		body = rewriteModel(body, bareModel)
 	}
 
-	// 会话头族（issue #35）：后台按 X-Conversation-Request-ID（对话轮级）聚合请求，
-	// 官方客户端一次 user send 内所有 tool call/重试/换号复用同一个 ID。此处**轮转
-	// 循环外**生成一次，循环内每次出站原样复用 → 换号/重试/降级全部同 ID，后台不再
-	// 碎片化（此前网关一个都不发，上游按 HTTP 请求逐条记账，同一对话几十上百个
-	// RequestID）。
-	//   - conversationID：body 提取，缺省空串；多密钥模式先按调用方隔离，
-	//     客户端原始正文保持不变，单密钥模式保持原值；
-	//   - conversationRequestID：入站 X-Conversation-Request-ID 优先（同样按调用方
-	//     隔离），否则按粘性 key 进程内稳定生成（同会话
-	//     恒同值）；粘性 key 也为空时走轮级兜底（session.TurnKey/TurnRequestID），
-	//     无 user 消息时退化成本请求级 NewMessageID——轮转内捕获一次即共享；
-	//   - messageID 在 ChatHeaders 内每条消息生成（消息级独立，无需外部可见）。
-	chatMeta := upstream.ChatMeta{ConversationID: session.ScopeKey(st.keyID, session.ResolveConversationID(body))}
+	// 会话头族：官方 CLI 要求
+	//   - X-Conversation-ID 是会话级、带横线 UUIDv7，跨轮稳定；
+	//   - X-Conversation-Request-ID 是每个 user request 新的 32 hex UUIDv7，
+	//     同一 user request 内的 tool call/重试复用；
+	//   - X-Request-ID / X-Conversation-Message-ID 是每条模型请求新的 32 hex
+	//     UUIDv7，两头同值。
+	// 这里在轮转循环外生成一次会话/轮次身份（循环内复用）；消息级 ID 在
+	// ChatHeaders 里每次出站生成。不要把客户端的非官方哈希值或会话级 ID
+	// 原样发往上游。
+	chatMeta := upstream.ChatMeta{
+		ConversationID:        session.ConversationIDForKey(stickyKey),
+		ConversationRequestID: session.TurnRequestIDForTurnKey(turnKey),
+		GatewayRequestID:      st.requestID,
+		ACPConnectionID:       session.ACPConnectionIDForKey(stickyKey),
+		ACPSessionToken:       session.ACPSessionTokenForKey(stickyKey),
+	}
 	if realm == trae.Realm {
 		chatMeta.CallerID, chatMeta.ConversationID = resolveTraeIdentity(r, st.keyID, h.cfg.APIKey, body)
 	}
-	if v := r.Header.Get("X-Conversation-Request-ID"); v != "" {
-		chatMeta.ConversationRequestID = session.ScopeKey(st.keyID, v)
-	} else if sessKey != "" {
-		chatMeta.ConversationRequestID = session.RequestIDForKey(sessKey)
-	} else {
-		// 无会话键客户端：轮级兜底——同轮内 tool call 多轮 / 换号重试 / 降级重发
-		// 共享同键，用户发下一条消息自动换键。
-		chatMeta.ConversationRequestID = session.TurnRequestID(turnKey)
-	}
-	chatMeta.TraceID = session.ScopeKey(st.keyID, r.Header.Get("X-Trace-ID"))
-	chatMeta.GatewayRequestID = st.requestID
+	// Trace/B3 由出站层每次请求独立随机生成，不再从会话/入站 ID 推导，
+	// 避免官方式随机 trace 与 ConversationRequestID 被上游直接关联。
 	chatContext := upstream.WithChatRetryObserver(r.Context(), st.absorbJSONUsage)
 	chatContext = upstream.WithChatAttemptObserver(chatContext, func(event upstream.ChatAttemptEvent) {
 		st.observeAttempt(event)

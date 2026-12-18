@@ -46,8 +46,13 @@
     "user_agent": "",
     "client_version": "",
     "cli_version": "",
+    "presentation": "cli",
     "device_token": "",
     "device_token_file": "",
+    "device_token_cn": "",
+    "device_token_global": "",
+    "device_token_file_cn": "",
+    "device_token_file_global": "",
     "client_name": "WorkBuddy",
     "passthrough_ip": false
   },

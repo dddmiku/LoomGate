@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"workbuddy2api/internal/auth"
 )
@@ -137,11 +136,11 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 	}
 }
 
-// TestDeviceTokenFileTooLarge 文件超过 1KB 时忽略不注入。
+// TestDeviceTokenFileTooLarge 文件超过 8KB 时忽略不注入。
 func TestDeviceTokenFileTooLarge(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "device_token")
-	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 2048)), 0o600); err != nil {
+	if err := os.WriteFile(fp, []byte(strings.Repeat("x", 9000)), 0o600); err != nil {
 		t.Fatalf("write file: %v", err)
 	}
 	save := resetDeviceTokenFileCache(fp)
@@ -153,27 +152,21 @@ func TestDeviceTokenFileTooLarge(t *testing.T) {
 	}
 }
 
-// resetDeviceTokenFileCache 替换全局 device token 文件缓存并返回恢复函数。
-// 文件缓存 5 分钟 TTL，测试间需清空避免串扰。
+// resetDeviceTokenFileCache 清除指定路径的 device token 文件缓存并返回恢复函数。
 func resetDeviceTokenFileCache(path string) (restore func()) {
 	dtFileCache.mu.Lock()
-	origPath := dtFileCache.path
-	origTok := dtFileCache.token
-	origRead := dtFileCache.readAt
-	origErr := dtFileCache.lastErr
-	dtFileCache.path = path
-	dtFileCache.token = ""
-	dtFileCache.readAt = time.Time{}
-	dtFileCache.lastErr = nil
+	orig, ok := dtFileCache.entries[path]
+	delete(dtFileCache.entries, path)
 	dtFileCache.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			dtFileCache.mu.Lock()
-			dtFileCache.path = origPath
-			dtFileCache.token = origTok
-			dtFileCache.readAt = origRead
-			dtFileCache.lastErr = origErr
+			if ok {
+				dtFileCache.entries[path] = orig
+			} else {
+				delete(dtFileCache.entries, path)
+			}
 			dtFileCache.mu.Unlock()
 		})
 	}

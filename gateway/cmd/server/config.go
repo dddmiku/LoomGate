@@ -131,6 +131,11 @@ type Config struct {
 		// CliVersion 出站 UA 中 `CLI/<ver>` 段的版本。空 = 内置默认（对齐官方内置 CLI
 		// 2.181.0）；显式配置则随配置走。
 		CliVersion string `json:"cli_version"`
+		// Presentation 出站 chat 的官方形态。生产配置默认 "cli"（独立 CLI，
+		// 无 X-Client-* / growthEvent / Turing token）；"desktop"（桌面宿主启动
+		// 的 CLI，带 X-Client-* / 桌面 IDE 头 / growthEvent，需要同设备
+		// device_token）可选。
+		Presentation string `json:"presentation"`
 
 		// ChannelDumpDir 渠道拒绝（11128）时的**完整出站报文**落盘目录。
 		//
@@ -147,8 +152,15 @@ type Config struct {
 		// 每号覆盖优先级：auths 文件 device_token > 本全局值 > DeviceTokenFile（文件兜底）。
 		DeviceToken string `json:"device_token"`
 		// DeviceTokenFile 宿主落盘的 device token 文件路径（可选，空 = 不读文件）。
-		// 读取频率限 5 分钟一次缓存，>1KB 或读失败则忽略（优雅降级不注入）。
+		// 读取频率限 5 分钟一次缓存，>8KB 或读失败则忽略（优雅降级不注入）。
 		DeviceTokenFile string `json:"device_token_file"`
+		// DeviceTokenCN / DeviceTokenGlobal 按 realm 的 Turing token 内联值。
+		// CN/global 的 channelId 不同，token 不能混用。
+		DeviceTokenCN     string `json:"device_token_cn"`
+		DeviceTokenGlobal string `json:"device_token_global"`
+		// DeviceTokenFileCN / DeviceTokenFileGlobal 按 realm 的 token 文件。
+		DeviceTokenFileCN     string `json:"device_token_file_cn"`
+		DeviceTokenFileGlobal string `json:"device_token_file_global"`
 		// ClientName 用量归属头 X-Product/X-IDE-Name/X-IDE-Type 的取值。
 		// 空（缺省）= "WorkBuddy"：伪造官方桌面端指纹（X-IDE-* 四头 + X-Agent-Purpose，
 		// 上游用量归因不再出现 client/agentPurpose 为空的网关特征）。
@@ -308,6 +320,10 @@ func Default() *Config {
 	// （upstream.Client 的 attributionClientName 空值也回落 WorkBuddy，双保险）；
 	// 显式 client_name="SaaS" 还原旧行为。
 	c.Upstream.ClientName = "WorkBuddy"
+	// 服务端没有桌面宿主 RPC（同设备 Turing device token / ACP / 桌面 prompt
+	// 元数据），默认对齐可完整复现的官方独立 CLI（headless）。桌面宿主形态可
+	// 显式配 presentation="desktop"，但必须同时提供同设备生成的 device token。
+	c.Upstream.Presentation = "cli"
 	c.Features.SanitizeBlacklistFingerprints = false
 	c.Prompt.Mode = "passthrough" // 缺省 passthrough：默认透传客户端原始 system；显式配置 custom 仍可覆盖回替换
 	c.Pool.MaxInFlight = 3
@@ -545,6 +561,18 @@ func applyEnv(c *Config) error {
 	if v := os.Getenv("WB2A_DEVICE_TOKEN_FILE"); v != "" {
 		c.Upstream.DeviceTokenFile = v
 	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_CN"); v != "" {
+		c.Upstream.DeviceTokenCN = v
+	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_GLOBAL"); v != "" {
+		c.Upstream.DeviceTokenGlobal = v
+	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_FILE_CN"); v != "" {
+		c.Upstream.DeviceTokenFileCN = v
+	}
+	if v := os.Getenv("WB2A_DEVICE_TOKEN_FILE_GLOBAL"); v != "" {
+		c.Upstream.DeviceTokenFileGlobal = v
+	}
 	if v := os.Getenv("WB2A_CLIENT_NAME"); v != "" {
 		c.Upstream.ClientName = v
 	}
@@ -553,6 +581,9 @@ func applyEnv(c *Config) error {
 	}
 	if v := os.Getenv("WB2A_CLI_VERSION"); v != "" {
 		c.Upstream.CliVersion = v
+	}
+	if v := os.Getenv("WB2A_PRESENTATION"); v != "" {
+		c.Upstream.Presentation = v
 	}
 	if err := envBool("WB2A_PASSTHROUGH_IP", &c.Upstream.PassthroughIP); err != nil {
 		return err

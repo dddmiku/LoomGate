@@ -105,7 +105,9 @@ func TestCallerSessionIsolation(t *testing.T) {
 					t.Fatalf("upstream calls=%d, want 3", len(*captured))
 				}
 				a, b, a2 := (*captured)[0], (*captured)[1], (*captured)[2]
-				for _, header := range []string{"X-Conversation-Request-ID", "X-Conversation-ID", "X-Trace-ID"} {
+				// X-Trace-ID 现在是每次出站独立随机（官方 OTel span 语义），
+				// 不再作为跨请求的调用方稳定标识。
+				for _, header := range []string{"X-Conversation-Request-ID", "X-Conversation-ID"} {
 					if a.Get(header) != "" && a.Get(header) == b.Get(header) {
 						t.Errorf("different authenticated callers shared %s", header)
 					}

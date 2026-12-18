@@ -48,13 +48,24 @@ func readNumberFidelityBody(t *testing.T, body []byte) map[string]any {
 }
 
 func assertNumberFidelityFields(t *testing.T, before, after []byte) map[string]any {
+	return assertNumberFidelityFieldsSkip(t, before, after)
+}
+
+func assertNumberFidelityFieldsSkip(t *testing.T, before, after []byte, skip ...string) map[string]any {
 	t.Helper()
 	want := readNumberFidelityBody(t, before)
 	got := readNumberFidelityBody(t, after)
+	skipped := map[string]bool{}
+	for _, key := range skip {
+		skipped[key] = true
+	}
 	for _, key := range []string{
 		"model", "metadata", "business", "response_format", "tools", "tool_choice",
 		"temperature", "top_p", "max_tokens", "parallel_tool_calls",
 	} {
+		if skipped[key] {
+			continue
+		}
 		if !reflect.DeepEqual(got[key], want[key]) {
 			t.Errorf("%s changed\ngot:  %#v\nwant: %#v", key, got[key], want[key])
 		}
@@ -125,20 +136,18 @@ func TestClientRequestPipelineNumberFidelity(t *testing.T) {
 			if c.realm == "global" {
 				out = ensureConsoleSystem(out)
 			}
-			got := assertNumberFidelityFields(t, original, out)
+			got := assertNumberFidelityFieldsSkip(t, original, out, "metadata")
+			if _, exists := got["metadata"]; exists {
+				t.Error("metadata must be removed from official wire")
+			}
 			if got["stream"] != true {
 				t.Error("stream compatibility lost")
 			}
 			if c.realm == "cn" && got["reasoning_effort"] != "low" {
 				t.Errorf("supported explicit effort changed: %v", got["reasoning_effort"])
 			}
-			key, _ := got["prompt_cache_key"].(string)
-			if c.existingCache {
-				if key != "client-cache" {
-					t.Errorf("explicit cache key changed: %q", key)
-				}
-			} else if key != buildCacheKey("number-test-user", "number-test-conversation") {
-				t.Errorf("generated cache key changed: %q", key)
+			if _, exists := got["prompt_cache_key"]; exists {
+				t.Errorf("prompt_cache_key must be removed from official wire, got %q", got["prompt_cache_key"])
 			}
 			if len(out) > numberFidelityImageBudget || len(collectImageParts(got)) != 0 {
 				t.Fatalf("pipeline did not exercise image removal: size=%d", len(out))

@@ -39,6 +39,7 @@ import (
 
 	"workbuddy2api/internal/auth"
 	"workbuddy2api/internal/logfmt"
+	"workbuddy2api/internal/session"
 	"workbuddy2api/internal/upstream/trae"
 )
 
@@ -1065,10 +1066,22 @@ type Client struct {
 	// 另见 DeviceTokenFile 缓存读取：宿主可把 token 落 /app/data/device_token 共用。
 	DeviceToken string
 
+	// DeviceTokenCN / DeviceTokenGlobal 按 realm 的 Turing device token 兜底。
+	// Turing 设备的 channelId/product 按 CN/global 分域（109144 / 400111），
+	// 两个 realm 的 token 不能混用；auth 每号 token 优先于这两个。
+	DeviceTokenCN     string
+	DeviceTokenGlobal string
+
 	// DeviceTokenFile 宿主落盘的 device token 文件路径（可选，空 = 不读文件）。
-	// 读取频率限 5 分钟一次缓存（见 device_token.go），>1KB 或读失败则忽略。
+	// 读取频率限 5 分钟一次缓存（见 device_token.go），>8KB 或读失败则忽略。
 	// 解析优先级：auth.Auth.DeviceToken > DeviceToken（config）> DeviceTokenFile（文件）。
 	DeviceTokenFile string
+
+	// DeviceTokenFileCN / DeviceTokenFileGlobal 按 realm 的 token 文件。桌面模式
+	// 的 helper 可分别写 /app/data/device_token_cn 与 device_token_global；
+	// 每个路径独立缓存，60 秒刷新一次（官方 Turing SDK 约 300 秒刷新一次）。
+	DeviceTokenFileCN     string
+	DeviceTokenFileGlobal string
 
 	// ClientName 用量归属头取值（X-Product / X-IDE-Name / X-IDE-Type / X-IDE-Version）。
 	// 空（默认）= "WorkBuddy"：伪造官方桌面端指纹（X-IDE-* 四头 + X-Agent-Purpose，
@@ -1084,6 +1097,13 @@ type Client struct {
 	// CliVersion 出站 UA 中 `CLI/<ver>` 段版本。空 = 内置默认 defaultCliVersion
 	// （对齐官方内置 CLI 2.181.0）。config upstream.cli_version 覆盖。
 	CliVersion string
+
+	// Presentation 出站 chat 的官方客户端形态："desktop"（本包零值默认，
+	// 桌面宿主启动的 CLI：WorkBuddy/5.13.1 UA、X-Client-*、桌面 IDE 头，
+	// 需要 device_token 才能完整对齐）或 "cli"（独立 CLI：CLI/2.185.0 UA、
+	// 无 X-Client-*、无桌面宿主 growthEvent）。生产 config.Default() 设 "cli"；
+	// 非 chat 路径不受此字段影响。
+	Presentation string
 
 	// PassthroughIP 是否透传客户端 IP 给上游（X-Forwarded-For/X-Real-IP 首段）。
 	// 缺省 false（反代安全边界）；handler 在 chat 路径按请求把 clientIP 参数传入 ChatStream，
@@ -1187,6 +1207,15 @@ func (c *Client) chatBase(a *auth.Auth) string {
 	return c.ChatBaseCN
 }
 
+// chatBodyGzipEnabled mirrors the official CLI's GzipRequestProcessor:
+// RequestBodyGzip is enabled in both product.json files, but a custom
+// baseURL/model URL path is excluded. Our production endpoints are the default
+// product hosts; mock/custom endpoints remain plaintext like the local capture.
+func (c *Client) chatBodyGzipEnabled(a *auth.Auth) bool {
+	base := strings.TrimRight(strings.TrimSpace(c.chatBase(a)), "/")
+	return base == "https://www.workbuddy.cn" || base == "https://www.workbuddy.ai"
+}
+
 // prepareBody 组装出站请求体；SanitizeFingerprints 仅兼容旧配置，不再改写正文。
 // 显式传 realm 使 effort 降级按域取桶：CN 探测信息不得作用到 global 请求（C-2）。
 // conversationID 为网关解析出的会话标识（用于 prompt_cache_key 注入的会话段；
@@ -1198,6 +1227,17 @@ func (c *Client) prepareBody(body []byte, realm, uid, conversationID string) []b
 
 // prepareBodyWithBudget 同 prepareBody，并返回出站请求实际携带的输出预算。
 func (c *Client) prepareBodyWithBudget(body []byte, realm, uid, conversationID string) ([]byte, outputBudget) {
+	meta := ChatMeta{
+		ConversationID:        session.ConversationIDForKey(conversationID),
+		ConversationRequestID: session.TurnRequestIDForTurnKey("legacy:" + realm + ":" + uid + ":" + conversationID),
+	}
+	profile := c.officialProfileForRealm(realmKey(realm) == "global")
+	return c.prepareBodyWithBudgetMeta(body, realm, uid, meta, profile)
+}
+
+// prepareBodyWithBudgetMeta 使用真实的会话/轮次身份准备出站 body。消息级的
+// agent / conversationRequestId 与 HTTP 头必须来自同一份 meta，不能各自随机。
+func (c *Client) prepareBodyWithBudgetMeta(body []byte, realm, uid string, meta ChatMeta, profile officialProfile) ([]byte, outputBudget) {
 	efforts, defs := c.effortsSnapshot(realm), c.defaultEffortsSnapshot(realm)
 	if realmKey(realm) == "global" {
 		// global 域降级源 = 远端探测桶（权威）∪ 产品静态兜底表（全局 21 名内档位如
@@ -1229,12 +1269,12 @@ func (c *Client) prepareBodyWithBudget(body []byte, realm, uid, conversationID s
 	// 对齐官方客户端每轮必发的顶层字段（temperature / verbosity /
 	// reasoning_summary / extra_vars）。官方 6/6 抓包逐字一致，网关此前一个都不发——
 	// 字段集合本身就是可判定的客户端指纹（见 official_fields.go）。
-	body = ApplyOfficialChatFields(body, budget.model, inputLength)
-	// prompt_cache_key 注入（P0 费用优化，费用降 ~17×）：按账号隔离的稳定缓存键，
-	// 让同一客户端对同一账号的连续请求命中上游前缀缓存。
-	body = InjectPromptCacheKey(body, uid, conversationID)
+	body = ApplyOfficialChatFields(body, budget.model, inputLength, profile, meta)
+	// 官方 CLI 5.13.1/5.12.5 从不发送 prompt_cache_key；缓存由上游前缀缓存与
+	// cache_retention:"long" 承担。保留 InjectPromptCacheKey 仅用于历史实验/诊断，
+	// 生产出站不再注入（此前 wb2a-<uid8>-<hash> 是自造 wire 指纹）。
 	// 出站图片预算（最后一环）：前面所有改写都可能让体积膨胀，这里统一按字节收口。
-	// 放在 prompt_cache_key 之后：裁剪只动图片 part，缓存键不受影响。
+	// 放在官方字段之后：裁剪只动图片 part，官方字段与消息级标识不受影响。
 	body = ShrinkOutboundImages(body, c.OutboundImageBudgetBytes)
 	return body, budget
 }
@@ -1465,6 +1505,8 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	profile := c.officialProfileFor(a)
+	meta = normalizeChatMeta(meta)
 	// Trae 域走独立出站：它有自己的端点、鉴权头族与事件协议，WorkBuddy 的
 	// 预算/缓存键/渠道中和等改写对它没有意义（甚至会污染请求体）。转译器把 Trae
 	// 事件流归一成 OpenAI SSE，下游协议栈因此零改动复用。
@@ -1478,7 +1520,7 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	}
 	// global 首次路径 404/405 时换 fallback 路径重试；ensureConsoleSystem 在 prepareBody 后统一套用
 	// 全局脚本：首条消息非 system 时前置兜底 system（防 console 域上游 code 11-128）。
-	prepared, budget := c.prepareBodyWithBudget(body, a.Realm(), a.UID, meta.ConversationID)
+	prepared, budget := c.prepareBodyWithBudgetMeta(body, a.Realm(), a.UID, meta, profile)
 	// budgetRetries：因输出预算同号重发的次数（跨路径共享，上限 maxBudgetRetries）。
 	budgetRetries := 0
 	// boundaryShrunk：已因窗口边界 11133 缩过预算；再次同样被拒时直接按超限处理，
@@ -1537,17 +1579,18 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 				return nil, 0, nil, err
 			}
 			c.ChatHeaders(req, a, clientIP, meta)
-			// 请求体 gzip：官方桌面端**每次都压缩** chat 请求体
-			// （_wb_capture2 四份 + _wb_capture_new 两份，Content-Encoding: gzip，
-			// 6/6 一致；195KB 正文压到 73KB）。网关此前发明文，是与官方最直观的
-			// 一处形态差异。放在 ChatHeaders 之后：头组先按官方基线设好，
-			// 这里只追加传输编码。
-			if gz, gerr := gzipBody(prepared); gerr == nil {
-				req.Body = io.NopCloser(bytes.NewReader(gz))
-				req.ContentLength = int64(len(gz))
-				req.Header.Set("Content-Encoding", "gzip")
-				req.GetBody = func() (io.ReadCloser, error) {
-					return io.NopCloser(bytes.NewReader(gz)), nil
+			// 官方 CLI 的 GzipRequestProcessor：product.json 的 RequestBodyGzip=true，
+			// 且仅在默认产品端点（非自定义 baseURL/model URL）时压缩。本地 mock 抓包
+			// 走 CODEBUDDY_BASE_URL，属于自定义 baseURL，所以没有 Content-Encoding；
+			// 生产默认端点仍应 gzip。这里按同一条件分流。
+			if c.chatBodyGzipEnabled(a) {
+				if gz, gerr := gzipBody(prepared); gerr == nil {
+					req.Body = io.NopCloser(bytes.NewReader(gz))
+					req.ContentLength = int64(len(gz))
+					req.Header.Set("Content-Encoding", "gzip")
+					req.GetBody = func() (io.ReadCloser, error) {
+						return io.NopCloser(bytes.NewReader(gz)), nil
+					}
 				}
 			}
 			dumpOutboundHeaders(req.Header, a.UID)

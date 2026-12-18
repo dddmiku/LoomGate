@@ -35,10 +35,13 @@ func TestOfficialInputLengthBeforeSystemFlatten(t *testing.T) {
 	if events[0].Extra["requestModelId"] != obj["model"] {
 		t.Fatal("growthEvent model disagrees with outbound model")
 	}
-	for _, field := range []string{"temperature", "verbosity", "reasoning_summary", "prompt_cache_key", "thinking"} {
+	for _, field := range []string{"temperature", "verbosity", "reasoning_summary", "thinking"} {
 		if _, ok := obj[field]; !ok {
 			t.Errorf("later transforms lost field %s", field)
 		}
+	}
+	if _, ok := obj["prompt_cache_key"]; ok {
+		t.Error("prompt_cache_key must be removed from the official wire body")
 	}
 }
 

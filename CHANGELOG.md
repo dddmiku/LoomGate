@@ -1,3 +1,21 @@
+## v1.1.23
+
+- 出站 chat 请求全面对齐官方 WorkBuddy CLI 5.13.1 / 5.12.5：恢复
+  `X-Agent-Type`、`X-Agent-Runtime`、`x-stainless-*`、`X-Root-Request-ID`，
+  请求/消息 ID 改回官方 32 位 hex UUIDv7；按 CN/global 与独立 CLI/桌面宿主
+  区分 `X-Client-*`、`X-Agent-Core`、`X-Feature-Module`、`baggage` 与
+  `X-Private-Data`。
+- 出站 body 改为官方字段：补 `cache_retention:"long"` 与
+  `harnessMetadata`（版本/stepIndex/contextWindowId），不再发送官方没有的
+  `prompt_cache_key`、`metadata`、`conversation_id`；当前 user 消息补
+  `agent:"cli"` 与 `conversationRequestId`。
+- 新增 `upstream.presentation`（默认 `cli`，可选 `desktop`）；device token
+  支持按域内联值/文件，读取缓存缩短到 60 秒、上限放宽到 8KB；独立 CLI 形态
+  不再发送 `X-Device-Token`。
+- 会话/轮次 ID 由网关按会话和轮次稳定生成（同一 user 请求内 tool call/重试
+  复用，换号不换 ID），trace 每次独立随机；会话中段 system/developer 消息
+  改为 `<system-reminder>` 包裹并尽量与后续 user 合并，不破坏前缀缓存。
+
 ## v1.1.22
 
 - 控制台密钥编辑与创建弹窗补上「global 全部限流时回落同名 CN 模型」开关；

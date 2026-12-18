@@ -1,19 +1,10 @@
 package upstream
 
-// 2026-11-04：对齐官方客户端每轮必发的 chat 顶层字段。
-//
-// 官方 6 份抓包（5.8.3 / 5.8.4 / 5.9.3，CN + AI 两域）顶层键集合逐字相同：
-//
-//	model, messages, tools, temperature, verbosity, max_tokens, stream,
-//	stream_options, reasoning_effort, extra_vars, reasoning_summary
-//
-// 网关此前缺 temperature / verbosity / reasoning_summary / extra_vars 四个。
-// 这几条用例锁定「补齐」与「不覆盖调用方显式值」两件事。
-
 import (
 	"encoding/json"
-	"strings"
 	"testing"
+
+	"workbuddy2api/internal/session"
 )
 
 func decodeOfficial(t *testing.T, raw []byte) map[string]any {
@@ -25,9 +16,22 @@ func decodeOfficial(t *testing.T, raw []byte) map[string]any {
 	return obj
 }
 
+func officialTestProfile(global bool) officialProfile {
+	return New().officialProfileForRealm(global)
+}
+
+func officialTestMeta() ChatMeta {
+	return ChatMeta{
+		ConversationID:        session.NewUUIDv7Hyphenated(),
+		ConversationRequestID: session.NewMessageID(),
+	}
+}
+
 func TestApplyOfficialChatFieldsFillsMissing(t *testing.T) {
-	body := []byte(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}],"stream":true}`)
-	out := ApplyOfficialChatFields(body, "", 0)
+	body := []byte(`{"model":"deepseek-v4.1-flash","reasoning_effort":"high","messages":[{"role":"system","content":"s"},{"role":"user","content":"hi"}],"stream":true}`)
+	profile := officialTestProfile(true)
+	meta := officialTestMeta()
+	out := ApplyOfficialChatFields(body, "", 0, profile, meta)
 	obj := decodeOfficial(t, out)
 
 	if v, ok := obj["temperature"].(float64); !ok || v != 1 {
@@ -39,74 +43,123 @@ func TestApplyOfficialChatFieldsFillsMissing(t *testing.T) {
 	if obj["reasoning_summary"] != "auto" {
 		t.Errorf("reasoning_summary = %v want auto", obj["reasoning_summary"])
 	}
+	if obj["cache_retention"] != "long" {
+		t.Errorf("cache_retention = %v want long", obj["cache_retention"])
+	}
+	for _, key := range []string{"prompt_cache_key", "metadata", "conversation_id", "conversationId", "client_metadata"} {
+		if _, ok := obj[key]; ok {
+			t.Errorf("official chat 不应发送 %s", key)
+		}
+	}
+
 	ev, ok := obj["extra_vars"].(map[string]any)
 	if !ok {
 		t.Fatalf("extra_vars 类型 = %T", obj["extra_vars"])
 	}
-	if ev["initiator"] != "user" {
-		t.Errorf("extra_vars.initiator = %v want user", ev["initiator"])
+	if ev["initiator"] != "user" || ev["interactionType"] != "prompt" {
+		t.Errorf("尾部 user 的 initiator/interactionType = %v/%v", ev["initiator"], ev["interactionType"])
 	}
+	hm, ok := ev["harnessMetadata"].(string)
+	if !ok {
+		t.Fatalf("harnessMetadata 必须是 JSON 字符串，实际 %T", ev["harnessMetadata"])
+	}
+	var harness map[string]any
+	if err := json.Unmarshal([]byte(hm), &harness); err != nil {
+		t.Fatalf("harnessMetadata 不是合法 JSON: %v", err)
+	}
+	if harness["schemaVersion"] != float64(1) || harness["harnessVersion"] != profile.CLIVersion ||
+		harness["stepIndex"] != float64(0) || harness["contextWindowId"] == "" {
+		t.Errorf("harnessMetadata = %v", harness)
+	}
+	if agent, _ := harness["agent"].(map[string]any); agent["depth"] != float64(0) {
+		t.Errorf("harnessMetadata.agent = %v", harness["agent"])
+	}
+
 	ge, ok := ev["growthEvent"].(string)
 	if !ok {
-		// 官方把它序列化成字符串塞进来，不是数组——这是重点，别改成数组。
 		t.Fatalf("growthEvent 必须是 string，实际 %T", ev["growthEvent"])
 	}
 	var arr []map[string]any
 	if err := json.Unmarshal([]byte(ge), &arr); err != nil {
 		t.Fatalf("growthEvent 不是可解析的 JSON 数组字符串: %v (%q)", err, ge)
 	}
-	if len(arr) != 1 || arr[0]["eventCode"] != "chat_request_send" {
+	if len(arr) != 1 || arr[0]["eventCode"] != "chat_request_send" || arr[0]["id"] != meta.ConversationID {
 		t.Errorf("growthEvent 内容 = %v", arr)
 	}
 	extra := arr[0]["extra"].(map[string]any)
-	if extra["requestModelId"] != "deepseek-v4.1-flash" {
-		t.Errorf("requestModelId = %v", extra["requestModelId"])
+	if extra["requestModelId"] != "deepseek-v4.1-flash" || extra["mode"] != "craft" {
+		t.Errorf("growthEvent.extra = %v", extra)
 	}
-	if extra["mode"] != "craft" {
-		t.Errorf("mode = %v want craft", extra["mode"])
+
+	// 当前 user 消息带 agent / conversationRequestId，且与头族使用同一个 ID。
+	messages := obj["messages"].([]any)
+	user := messages[1].(map[string]any)
+	if user["agent"] != "cli" || user["conversationRequestId"] != meta.ConversationRequestID {
+		t.Errorf("user message identity = %v/%v", user["agent"], user["conversationRequestId"])
 	}
 }
 
-// TestApplyOfficialChatFieldsKeepsExplicitValues 调用方给的值一律不被覆盖。
-func TestApplyOfficialChatFieldsKeepsExplicitValues(t *testing.T) {
-	body := []byte(`{"model":"m","messages":[],"temperature":0,"verbosity":"low",` +
-		`"reasoning_summary":"concise","extra_vars":{"initiator":"system"}}`)
-	out := ApplyOfficialChatFields(body, "", 0)
+func TestApplyOfficialChatFieldsKeepsExplicitTopLevelValues(t *testing.T) {
+	body := []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":0,"reasoning_effort":"low",` +
+		`"verbosity":"low","cache_retention":"short","extra_vars":{"initiator":"system","growthEvent":"stale"}}`)
+	profile := officialTestProfile(true)
+	meta := officialTestMeta()
+	out := ApplyOfficialChatFields(body, "", 0, profile, meta)
 	obj := decodeOfficial(t, out)
 
-	// temperature:0 是合法且有意义的显式值，绝不能被补成 1。
 	if v, ok := obj["temperature"].(float64); !ok || v != 0 {
 		t.Errorf("显式 temperature=0 被覆盖成 %v", obj["temperature"])
 	}
 	if obj["verbosity"] != "low" {
 		t.Errorf("显式 verbosity 被覆盖成 %v", obj["verbosity"])
 	}
-	if obj["reasoning_summary"] != "concise" {
-		t.Errorf("显式 reasoning_summary 被覆盖成 %v", obj["reasoning_summary"])
+	if obj["cache_retention"] != "short" {
+		t.Errorf("显式 cache_retention 被覆盖成 %v", obj["cache_retention"])
 	}
+	// extra_vars 是重建对象：旧的半成品 initiator/growthEvent 不得保留。
 	ev := obj["extra_vars"].(map[string]any)
-	if ev["initiator"] != "system" {
-		t.Errorf("显式 extra_vars 被覆盖成 %v", ev)
+	if ev["initiator"] != "user" || ev["growthEvent"] == "stale" {
+		t.Errorf("extra_vars 未按官方对象重建: %v", ev)
+	}
+	if _, ok := ev["harnessMetadata"]; !ok {
+		t.Error("extra_vars 缺 harnessMetadata")
 	}
 }
 
-// TestApplyOfficialChatFieldsIdempotent 二次调用不应再改动（避免多档重试累积）。
 func TestApplyOfficialChatFieldsIdempotent(t *testing.T) {
-	body := []byte(`{"model":"m","messages":[]}`)
-	first := ApplyOfficialChatFields(body, "", 0)
-	second := ApplyOfficialChatFields(first, "", 0)
+	body := []byte(`{"model":"m","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}`)
+	profile := officialTestProfile(true)
+	meta := officialTestMeta()
+	first := ApplyOfficialChatFields(body, "", 0, profile, meta)
+	second := ApplyOfficialChatFields(first, "", 0, profile, meta)
 	if string(first) != string(second) {
 		t.Fatal("二次调用产生了改动（不幂等）")
 	}
 }
 
-// TestApplyOfficialChatFieldsBadBody 坏 body 原样返回，不二次错误化。
 func TestApplyOfficialChatFieldsBadBody(t *testing.T) {
+	profile := officialTestProfile(true)
+	meta := officialTestMeta()
 	for _, bad := range [][]byte{nil, {}, []byte("not json"), []byte("[]")} {
-		out := ApplyOfficialChatFields(bad, "", 0)
+		out := ApplyOfficialChatFields(bad, "", 0, profile, meta)
 		if string(out) != string(bad) {
-			t.Errorf("坏 body 被改写: %q -> %q", bad, out)
+			t.Errorf("坏 body 被改坏: %q -> %q", bad, out)
 		}
+	}
+}
+
+func TestApplyOfficialChatFieldsStandaloneHasNoHostGrowthEvent(t *testing.T) {
+	body := []byte(`{"model":"m","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}]}`)
+	p := officialTestProfile(false)
+	p.Standalone = true
+	p.GrowthEvent = false
+	obj := decodeOfficial(t, ApplyOfficialChatFields(body, "", 0, p, officialTestMeta()))
+	ev := obj["extra_vars"].(map[string]any)
+	if _, ok := ev["growthEvent"]; ok {
+		t.Error("独立 CLI 形态不应带桌面宿主的 growthEvent")
+	}
+	if ev["initiator"] != "user" {
+		t.Error("尾部 user 仍应带 initiator")
 	}
 }
 
@@ -145,27 +198,23 @@ func TestRandomUUIDv4Shape(t *testing.T) {
 	}
 }
 
-// TestOfficialFieldsInOutboundPipeline 端到端：prepareBody 之后四个字段都在。
-//
-// 这条用例守的是「注入器真的接进了出站链路」——只测 ApplyOfficialChatFields
-// 本身无法发现「函数写好了但没人调用」。
+// TestOfficialFieldsInOutboundPipeline 端到端：prepareBody 之后官方字段在，
+// 非官方的 prompt_cache_key 被移除。
 func TestOfficialFieldsInOutboundPipeline(t *testing.T) {
 	c := New()
-	body := []byte(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}],"stream":true}`)
+	body := []byte(`{"model":"deepseek-v4.1-flash","reasoning_effort":"high","messages":[{"role":"user","content":"hi"}],"stream":true,"prompt_cache_key":"client-key"}`)
 	out := c.prepareBody(body, "cn", "uid-12345678", "conv-1")
 	obj := decodeOfficial(t, out)
-	for _, key := range []string{"temperature", "verbosity", "reasoning_summary", "extra_vars"} {
+	for _, key := range []string{"temperature", "verbosity", "reasoning_summary", "cache_retention", "extra_vars"} {
 		if _, ok := obj[key]; !ok {
 			t.Errorf("出站 body 缺 %s", key)
 		}
 	}
-	// growthEvent 必须是字符串
-	ev := obj["extra_vars"].(map[string]any)
-	if _, ok := ev["growthEvent"].(string); !ok {
-		t.Errorf("growthEvent 类型 = %T want string", ev["growthEvent"])
+	if _, ok := obj["prompt_cache_key"]; ok {
+		t.Error("prompt_cache_key 仍被发往上游")
 	}
-	// 不该误伤既有字段
-	if !strings.Contains(string(out), "prompt_cache_key") {
-		t.Error("prompt_cache_key 丢了")
+	ev := obj["extra_vars"].(map[string]any)
+	if _, ok := ev["harnessMetadata"].(string); !ok {
+		t.Errorf("harnessMetadata 类型 = %T want string", ev["harnessMetadata"])
 	}
 }

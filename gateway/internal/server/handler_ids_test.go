@@ -8,19 +8,38 @@ import (
 	"testing"
 
 	"workbuddy2api/internal/auth"
+	"workbuddy2api/internal/session"
 	"workbuddy2api/internal/upstream"
 )
 
-// TestChatRotationReusesConversationRequestID 轮转失败（全部账号 402）场景：
-// 所有出站请求（3 号各打一次）的 X-Conversation-Request-ID 必须相同（后台聚合
-// 主键），X-Conversation-ID 透传客户端原值，X-Root-Request-ID 跟随
-// conversationRequestID，消息级 ID 每次出站不同，链路族合法。
+func validDashedUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// TestChatRotationReusesConversationRequestID 轮转失败场景：同一入站请求的所有
+// 账号尝试复用同一个 ConversationRequestID/ConversationID；每条出站消息 ID 独立，
+// trace/B3 每次出站随机独立，Root 跟随当前轮 ConversationRequestID。
 func TestChatRotationReusesConversationRequestID(t *testing.T) {
 	var reqs []http.Header
 	up := &upstream.Client{
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			reqs = append(reqs, r.Header.Clone())
-			// 全部 402 余额不足 → 每号冷却换号，轮转后 503。
 			return &http.Response{
 				StatusCode: 402,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -54,45 +73,42 @@ func TestChatRotationReusesConversationRequestID(t *testing.T) {
 	if len(reqs) < 3 {
 		t.Fatalf("upstream calls=%d want >=3 (rotation)", len(reqs))
 	}
-	// 聚合主键：所有出站全相同。
-	first := reqs[0].Get("X-Conversation-Request-ID")
-	if first == "" {
-		t.Fatal("X-Conversation-Request-ID missing on outbound")
+	firstReq := reqs[0].Get("X-Conversation-Request-ID")
+	if firstReq == "" || !session.IsUUIDv7(firstReq) {
+		t.Fatalf("X-Conversation-Request-ID=%q want 32-hex UUIDv7", firstReq)
+	}
+	firstConv := reqs[0].Get("X-Conversation-ID")
+	if !validDashedUUID(firstConv) {
+		t.Fatalf("X-Conversation-ID=%q want dashed UUID (not client metadata value)", firstConv)
 	}
 	for i, hdr := range reqs[1:] {
-		if got := hdr.Get("X-Conversation-Request-ID"); got != first {
-			t.Errorf("outbound %d X-Conversation-Request-ID=%q want %q (reuse across rotation)", i+2, got, first)
+		if got := hdr.Get("X-Conversation-Request-ID"); got != firstReq {
+			t.Errorf("outbound %d X-Conversation-Request-ID=%q want %q (reuse across rotation)", i+2, got, firstReq)
+		}
+		if got := hdr.Get("X-Conversation-ID"); got != firstConv {
+			t.Errorf("outbound %d X-Conversation-ID=%q want %q (stable conversation)", i+2, got, firstConv)
 		}
 	}
-	// 对话透传。
 	for i, hdr := range reqs {
-		if got := hdr.Get("X-Conversation-ID"); got != "conv-1" {
-			t.Errorf("outbound %d X-Conversation-ID=%q want conv-1", i+1, got)
+		if got := hdr.Get("X-Root-Request-ID"); got != firstReq {
+			t.Errorf("outbound %d X-Root-Request-ID=%q want %q", i+1, got, firstReq)
 		}
 	}
-	// X-Root-Request-ID 不再发送（2026-12-15 最新客户端源码里不存在该头）。
-	for i, hdr := range reqs {
-		if got := hdr.Get("X-Root-Request-ID"); got != "" {
-			t.Errorf("outbound %d X-Root-Request-ID=%q want empty（当前客户端不发）", i+1, got)
-		}
-	}
-	// 消息级 ID（每条消息独立）：各出站不同（每条 ChatStream 独立），格式合法且
-	// X-Conversation-Message-ID == X-Request-ID。
 	msgIDs := map[string]bool{}
+	traces := map[string]bool{}
 	for i, hdr := range reqs {
 		mid := hdr.Get("X-Conversation-Message-ID")
-		if mid == "" || mid != hdr.Get("X-Request-ID") {
+		if !session.IsUUIDv7(mid) || mid != hdr.Get("X-Request-ID") {
 			t.Errorf("outbound %d message id mismatch: msg=%q request=%q", i+1, mid, hdr.Get("X-Request-ID"))
 		}
 		msgIDs[mid] = true
-	}
-	if len(msgIDs) != len(reqs) {
-		t.Errorf("each outbound message should have distinct message id, got %d unique for %d calls", len(msgIDs), len(reqs))
-	}
-	// 链路族始终合法。
-	for i, hdr := range reqs {
-		if trace := hdr.Get("X-B3-TraceId"); !isValidB3Trace(trace) {
-			t.Errorf("outbound %d X-B3-TraceId=%q not 16/32 hex", i+1, trace)
+		trace := hdr.Get("X-Trace-ID")
+		if trace == firstReq || !isValidB3Trace(trace) {
+			t.Errorf("outbound %d X-Trace-ID=%q must be random 32 hex, not convReqID", i+1, trace)
+		}
+		traces[trace] = true
+		if hdr.Get("X-B3-TraceId") != trace {
+			t.Errorf("outbound %d X-B3-TraceId != X-Trace-ID", i+1)
 		}
 		if span := hdr.Get("X-B3-SpanId"); len(span) != 16 || !isValidB3Trace(span) {
 			t.Errorf("outbound %d X-B3-SpanId=%q not 16 hex", i+1, span)
@@ -101,11 +117,17 @@ func TestChatRotationReusesConversationRequestID(t *testing.T) {
 			t.Errorf("outbound %d X-B3-Sampled=%q want 1", i+1, got)
 		}
 	}
+	if len(msgIDs) != len(reqs) {
+		t.Errorf("each outbound message should have distinct message id, got %d unique for %d calls", len(msgIDs), len(reqs))
+	}
+	if len(traces) != len(reqs) {
+		t.Errorf("each outbound attempt should have distinct random trace id, got %d unique for %d calls", len(traces), len(reqs))
+	}
 }
 
-// TestChatConversationIDPassthrough 成功路径：body 带 camelCase conversationId →
-// 出站 X-Conversation-ID 原样透传；conversationRequestID 缺入站头时按会话 key 稳定生成。
-func TestChatConversationIDPassthrough(t *testing.T) {
+// TestChatConversationIDGenerated client-provided conversationId 不再原样发上游；
+// 上游会话 ID 由网关按会话键生成官方形态（带横线 UUID）。
+func TestChatConversationIDGenerated(t *testing.T) {
 	var captured http.Header
 	up := &upstream.Client{
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -121,7 +143,6 @@ func TestChatConversationIDPassthrough(t *testing.T) {
 	}
 	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
 	h := NewHandler(Config{Pool: p, Upstream: up})
-
 	req := httptest.NewRequest("POST", "/v1/chat/completions",
 		strings.NewReader(`{"model":"glm-5.2","stream":true,"messages":[],"conversationId":"conv-camel"}`))
 	rec := httptest.NewRecorder()
@@ -129,17 +150,21 @@ func TestChatConversationIDPassthrough(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
-	if got := captured.Get("X-Conversation-ID"); got != "conv-camel" {
-		t.Errorf("X-Conversation-ID=%q want conv-camel (camelCase passthrough)", got)
+	got := captured.Get("X-Conversation-ID")
+	if got == "conv-camel" {
+		t.Errorf("client conversationId was echoed to upstream: %q", got)
 	}
-	if got := captured.Get("X-Conversation-Request-ID"); got == "" {
-		t.Error("X-Conversation-Request-ID missing")
+	if !validDashedUUID(got) {
+		t.Errorf("X-Conversation-ID=%q want generated dashed UUID", got)
+	}
+	if !session.IsUUIDv7(captured.Get("X-Conversation-Request-ID")) {
+		t.Error("X-Conversation-Request-ID missing/invalid")
 	}
 }
 
-// TestChatConversationRequestIDInboundPassthrough 入站自带 X-Conversation-Request-ID →
-// 出站原样透传（客户端已有自己的对话轮 ID 时以客户端为准）。
-func TestChatConversationRequestIDInboundPassthrough(t *testing.T) {
+// TestChatConversationRequestIDInboundIgnored 入站自带的任意 request id 不直接
+// 发往上游；官方要求每 user send 一个新的 UUIDv7。
+func TestChatConversationRequestIDInboundIgnored(t *testing.T) {
 	var captured http.Header
 	up := &upstream.Client{
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -155,7 +180,6 @@ func TestChatConversationRequestIDInboundPassthrough(t *testing.T) {
 	}
 	p := testPoolWith(&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999})
 	h := NewHandler(Config{Pool: p, Upstream: up})
-
 	req := httptest.NewRequest("POST", "/v1/chat/completions",
 		strings.NewReader(`{"model":"glm-5.2","messages":[]}`))
 	req.Header.Set("X-Conversation-Request-ID", "client-req-1")
@@ -164,13 +188,13 @@ func TestChatConversationRequestIDInboundPassthrough(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("code=%d body=%s", rec.Code, rec.Body)
 	}
-	if got := captured.Get("X-Conversation-Request-ID"); got != "client-req-1" {
-		t.Errorf("X-Conversation-Request-ID=%q want client-req-1 (inbound passthrough)", got)
+	if got := captured.Get("X-Conversation-Request-ID"); got == "client-req-1" || !session.IsUUIDv7(got) {
+		t.Errorf("X-Conversation-Request-ID=%q want generated 32-hex UUIDv7", got)
 	}
 }
 
 // TestChatAGlobalPathAndFallbackReuseConvReqID global realm /console → /v2 fallback：
-// 同一 ChatStream 内两条候选路径出站复用同一 conversationRequestID（换路径不改聚合键）。
+// 同一 ChatStream 内两条候选路径出站复用同一 conversationRequestID。
 func TestChatAGlobalPathAndFallbackReuseConvReqID(t *testing.T) {
 	auth.SetGlobalEnabled(true)
 	t.Cleanup(func() { auth.SetGlobalEnabled(true) })
@@ -182,7 +206,6 @@ func TestChatAGlobalPathAndFallbackReuseConvReqID(t *testing.T) {
 		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			reqs++
 			headers = append(headers, r.Header.Clone())
-			// 首次路径（console）404 → 触发 fallback 到 /v2。
 			if reqs == 1 {
 				return &http.Response{
 					StatusCode: 404,
@@ -220,14 +243,12 @@ func TestChatAGlobalPathAndFallbackReuseConvReqID(t *testing.T) {
 		t.Errorf("console vs /v2 fallback conversationRequestID differ: %q vs %q",
 			headers[0].Get("X-Conversation-Request-ID"), headers[1].Get("X-Conversation-Request-ID"))
 	}
-	// global 侧头族同样完整：CN/global 同构。
 	if headers[0].Get("X-B3-TraceId") == "" || headers[0].Get("X-B3-SpanId") == "" {
 		t.Errorf("global console attempt missing B3 family: trace=%q span=%q",
 			headers[0].Get("X-B3-TraceId"), headers[0].Get("X-B3-SpanId"))
 	}
 }
 
-// isValidB3Trace 16/32 hex 校验（避免重复断言逻辑）。
 func isValidB3Trace(s string) bool {
 	if len(s) != 16 && len(s) != 32 {
 		return false
@@ -240,9 +261,8 @@ func isValidB3Trace(s string) bool {
 	return true
 }
 
-// turnRequestIDForBody 发一次请求并返回出站 X-Conversation-Request-ID（成功路径）。
-// 供轮级兜底用例复用：不同 body 各自独立建池，避免账号冷却互相干扰。
-func turnRequestIDForBody(t *testing.T, body string) string {
+// turnHeadersForBody 发一次请求并返回出站头（成功路径）。
+func turnHeadersForBody(t *testing.T, body string) http.Header {
 	t.Helper()
 	var captured http.Header
 	up := &upstream.Client{
@@ -267,31 +287,33 @@ func turnRequestIDForBody(t *testing.T, body string) string {
 	if captured == nil {
 		t.Fatal("no outbound request captured")
 	}
-	return captured.Get("X-Conversation-Request-ID")
+	return captured
 }
 
-// TestChatTurnKeyFallbackForSessionlessClient 无会话键客户端（OpenAI 兼容协议——
-// dsh / Codex / Cherry Studio 等不带 conversationId/metadata）：粘性 key 为空时按
-// 「末条 user 消息」派生轮级聚合键。同一轮同键，换 user 消息换键。
+func turnRequestIDForBody(t *testing.T, body string) string {
+	t.Helper()
+	return turnHeadersForBody(t, body).Get("X-Conversation-Request-ID")
+}
+
+// TestChatTurnKeyFallbackForSessionlessClient 无会话键客户端：按末条 user 消息
+// 派生轮级键；同一轮同键，换 user 消息换键。
 func TestChatTurnKeyFallbackForSessionlessClient(t *testing.T) {
 	first := turnRequestIDForBody(t, `{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"核查部署文档"}]}`)
 	second := turnRequestIDForBody(t, `{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"核查部署文档"}]}`)
-	if first == "" {
-		t.Fatal("X-Conversation-Request-ID missing on sessionless request")
+	if !session.IsUUIDv7(first) {
+		t.Fatalf("turn-level id %q want 32-hex UUIDv7", first)
 	}
 	if first != second {
 		t.Errorf("同一轮（末条 user 消息相同）应复用聚合键: %q vs %q", first, second)
 	}
-	if next := turnRequestIDForBody(t, `{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"继续"}]}`); next == first {
-		t.Errorf("换 user 消息应换聚合键（跨轮不混并）: %q", next)
-	}
-	if len(first) != 32 || !isValidB3Trace(first) {
-		t.Errorf("turn-level id %q want 32 hex", first)
+	next := turnRequestIDForBody(t, `{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"继续"}]}`)
+	if next == first || !session.IsUUIDv7(next) {
+		t.Errorf("换 user 消息应换新的 UUIDv7 聚合键: %q", next)
 	}
 }
 
-// TestChatTurnKeyStableAcrossAgentSteps agent 多步（tool call 多轮）：轮内 messages
-// 不断追加 assistant/tool 消息，末条 user 消息不变 → 全部复用同一聚合键。
+// TestChatTurnKeyStableAcrossAgentSteps tool call 多步：末条 user 消息不变 →
+// 复用同一个 ConversationRequestID。
 func TestChatTurnKeyStableAcrossAgentSteps(t *testing.T) {
 	step1 := turnRequestIDForBody(t, `{"model":"glm-5.2","stream":true,"messages":[{"role":"user","content":"跑一下"}]}`)
 	step2 := turnRequestIDForBody(t, `{"model":"glm-5.2","stream":true,"messages":[`+
@@ -312,15 +334,21 @@ func TestChatTurnKeyStableAcrossAgentSteps(t *testing.T) {
 	}
 }
 
-// TestChatSessionKeyBeatsTurnKey 会话键优先于轮级兜底：带 conversationId 时聚合键是
-// 会话级的（跨轮同键，不随末条 user 消息变化），与无会话键的轮级行为明确区分。
-func TestChatSessionKeyBeatsTurnKey(t *testing.T) {
-	a := turnRequestIDForBody(t, `{"model":"glm-5.2","stream":true,"conversationId":"conv-x","messages":[{"role":"user","content":"第一问"}]}`)
-	b := turnRequestIDForBody(t, `{"model":"glm-5.2","stream":true,"conversationId":"conv-x","messages":[{"role":"user","content":"第二问"}]}`)
-	if a == "" {
+// TestChatSessionKeyDoesNotFreezeTurnID 带 conversationId 时：X-Conversation-ID
+// 会话级稳定；X-Conversation-Request-ID 仍按 user send 变化（不能整会话恒定）。
+func TestChatSessionKeyDoesNotFreezeTurnID(t *testing.T) {
+	a := turnHeadersForBody(t, `{"model":"glm-5.2","stream":true,"conversationId":"conv-x","messages":[{"role":"user","content":"第一问"}]}`)
+	b := turnHeadersForBody(t, `{"model":"glm-5.2","stream":true,"conversationId":"conv-x","messages":[{"role":"user","content":"第二问"}]}`)
+	if a.Get("X-Conversation-Request-ID") == "" || b.Get("X-Conversation-Request-ID") == "" {
 		t.Fatal("X-Conversation-Request-ID missing")
 	}
-	if a != b {
-		t.Errorf("会话键路径应跨轮稳定（不受末条 user 变化影响）: %q vs %q", a, b)
+	if a.Get("X-Conversation-Request-ID") == b.Get("X-Conversation-Request-ID") {
+		t.Errorf("不同 user send 不应复用 ConversationRequestID: %q", a.Get("X-Conversation-Request-ID"))
+	}
+	if a.Get("X-Conversation-ID") != b.Get("X-Conversation-ID") {
+		t.Errorf("同一会话的 X-Conversation-ID 应稳定: %q vs %q", a.Get("X-Conversation-ID"), b.Get("X-Conversation-ID"))
+	}
+	if !validDashedUUID(a.Get("X-Conversation-ID")) {
+		t.Errorf("X-Conversation-ID=%q want dashed UUID", a.Get("X-Conversation-ID"))
 	}
 }

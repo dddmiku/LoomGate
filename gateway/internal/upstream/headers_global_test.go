@@ -8,17 +8,13 @@ import (
 	"workbuddy2api/internal/auth"
 )
 
-// globalUAString global realm 默认出站 UA。
-//
-// 2026-12-15 最新客户端源码确证（global WorkBuddy AI 5.12.5 `buildVlmGatewayHeaders`）：
-//
-//	[`WorkBuddy/${n}`, `WorkBuddy/${n}`, `CLI/${r}`].join(` `)
-//
-// 第二段**恒为 `WorkBuddy`**，不再有 `workbuddy-ai`（5.9.x 抓包的旧形态）。
-const globalUAString = "WorkBuddy/" + defaultClientVersionGlobal + " WorkBuddy/" + defaultClientVersionGlobal + " CLI/" + defaultCliVersionGlobal
+// globalUAString global realm 桌面宿主 CLI 的默认出站 UA。
+// 5.12.5 product.json 的 applicationName 是 workbuddy-ai；桌面 client-info-env
+// 把它作为平台/产品名注入 CLI，第二段因此是 workbuddy-ai（不是桌面 VLM 的 WorkBuddy）。
+const globalUAString = "WorkBuddy/" + defaultClientVersionGlobal + " workbuddy-ai/" + defaultClientVersionGlobal + " CLI/" + defaultCliVersionGlobal
 
 // TestChatHeadersGlobalRealm global 账号的 chat 请求头对齐 intl 三件套：
-//  1. UA 用官方国际版实测形态 `WorkBuddy/<v> WorkBuddy/<v> CLI/<cli>`；
+//  1. UA 用官方国际版 CLI 形态 `WorkBuddy/<v> workbuddy-ai/<v> CLI/<cli>`；
 //  2. X-No-Enterprise-Id: 1（个人账号无企业 ID，显式声明）；
 //  3. X-Domain: www.workbuddy.ai（显式声明国际版域）。
 //
@@ -138,8 +134,8 @@ func TestChatHeadersCNNoEnterpriseZeroRegression(t *testing.T) {
 	}
 }
 
-// TestDefaultWorkBuddyUAForGlobal UA 单元级断言：第二段两 realm 恒为 `WorkBuddy`，
-// 只有版本号按 realm 分（CN 5.13.1 / global 5.12.5），显式覆盖仍生效。
+// TestDefaultWorkBuddyUAForGlobal UA 单元级断言：CN 第二段 WorkBuddy，global
+// 第二段 workbuddy-ai；版本号按 realm 分，显式覆盖仍生效。
 func TestDefaultWorkBuddyUAForGlobal(t *testing.T) {
 	c := &Client{}
 	if got := c.defaultWorkBuddyUAFor(&auth.Auth{}); got != defaultUAString {
@@ -150,7 +146,7 @@ func TestDefaultWorkBuddyUAForGlobal(t *testing.T) {
 	}
 	// 显式版本覆盖两 realm 同时生效，平台段不变。
 	c2 := &Client{ClientVersion: "6.0.0", CliVersion: "9.9.9"}
-	if got := c2.defaultWorkBuddyUAFor(&auth.Auth{Domain: "www.workbuddy.ai"}); got != "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/9.9.9" {
+	if got := c2.defaultWorkBuddyUAFor(&auth.Auth{Domain: "www.workbuddy.ai"}); got != "WorkBuddy/6.0.0 workbuddy-ai/6.0.0 CLI/9.9.9" {
 		t.Errorf("defaultWorkBuddyUAFor(global, override) = %q", got)
 	}
 }

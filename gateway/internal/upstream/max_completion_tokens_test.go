@@ -65,8 +65,8 @@ func TestPrepareBodyMaxCompletionTokensAlias(t *testing.T) {
 						t.Errorf("%s=%s; want %s (empty means absent)", field, got, want)
 					}
 				}
-				if got := string(sent["metadata"]); got != metadata {
-					t.Errorf("unrelated numeric metadata changed: %s", got)
+				if _, ok := sent["metadata"]; ok {
+					t.Errorf("official chat wire must not carry top-level metadata: %s", sent["metadata"])
 				}
 				if string(body) != source {
 					t.Error("outbound adaptation changed original caller request")

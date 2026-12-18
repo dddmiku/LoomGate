@@ -759,6 +759,9 @@ func TestUpstreamVersionConfig(t *testing.T) {
 	if c2, err := Load(""); err != nil || c2.Upstream.ClientVersion != "" || c2.Upstream.CliVersion != "" {
 		t.Errorf("default versions=%q/%q want empty (err=%v)", c2.Upstream.ClientVersion, c2.Upstream.CliVersion, err)
 	}
+	if cDefault, err := Load(""); err != nil || cDefault.Upstream.Presentation != "cli" {
+		t.Errorf("default presentation=%q want cli (err=%v)", cDefault.Upstream.Presentation, err)
+	}
 	// env 覆盖。
 	t.Setenv("WB2A_CLIENT_VERSION", "7.0.0")
 	t.Setenv("WB2A_CLI_VERSION", "4.0.0")
@@ -768,6 +771,14 @@ func TestUpstreamVersionConfig(t *testing.T) {
 	}
 	if c3.Upstream.ClientVersion != "7.0.0" || c3.Upstream.CliVersion != "4.0.0" {
 		t.Errorf("env versions=%q/%q want 7.0.0/4.0.0", c3.Upstream.ClientVersion, c3.Upstream.CliVersion)
+	}
+	t.Setenv("WB2A_PRESENTATION", "desktop")
+	c4, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c4.Upstream.Presentation != "desktop" {
+		t.Errorf("env presentation=%q want desktop", c4.Upstream.Presentation)
 	}
 }
 

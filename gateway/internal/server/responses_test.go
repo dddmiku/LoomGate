@@ -953,4 +953,25 @@ func TestResponsesMidConversationDeveloperKeepsCachePrefix(t *testing.T) {
 	if !strings.Contains(string(local), "world state: run-1") {
 		t.Fatalf("mid-conversation developer content was lost: %s", local)
 	}
+	localMessage := first[3].(map[string]any)
+	localContent, _ := localMessage["content"].(string)
+	if !strings.Contains(localContent, "<system-reminder>") || !strings.Contains(localContent, "</system-reminder>") {
+		t.Fatalf("mid-conversation developer must be wrapped as a system reminder: %s", local)
+	}
+	if !strings.Contains(localContent, "</system-reminder>continue") {
+		t.Fatalf("following user must merge into the reminder user: %s", local)
+	}
+	if len(first) != 4 {
+		t.Fatalf("merged message count = %d want 4", len(first))
+	}
+	roles := make([]string, len(first))
+	for i, raw := range first {
+		msg, _ := raw.(map[string]any)
+		roles[i], _ = msg["role"].(string)
+	}
+	for i := 1; i < len(roles); i++ {
+		if roles[i] == "user" && roles[i-1] == "user" {
+			t.Fatalf("consecutive user messages after merge: %v", roles)
+		}
+	}
 }

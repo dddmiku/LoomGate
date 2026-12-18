@@ -149,6 +149,9 @@ func FlattenSystemIntoUser(body []byte) []byte {
 	if !officialOnly && merged != "" {
 		prefix = flattenSystemMarker + "\n" + merged + "\n\n" + flattenUserMarker + "\n"
 	}
+	// 中段 system/developer 按 Magpie 的包络转成 user，并尽量与紧随其后的
+	// user 合并：既不改写此前的前缀，也不产生连续两条 user。
+	pendingReminder := ""
 	// attached 记录系统指令是否**真的**挂到了第一条 user 上。
 	// 挂不上（content 是数字/布尔等无法前置的形态）时，改为在它前面插入一条
 	// 独立的 user 消息承载指令——绝不带着「system 已删、指令没落地」的结果出去。
@@ -158,6 +161,10 @@ func FlattenSystemIntoUser(body []byte) []byte {
 		msg, ok := raw.(map[string]any)
 		if !ok {
 			// 非对象消息原样保留（不该出现，但不静默丢弃）。
+			if pendingReminder != "" {
+				out = append(out, map[string]any{"role": "user", "content": pendingReminder})
+				pendingReminder = ""
+			}
 			out = append(out, raw)
 			leading = false
 			continue
@@ -169,13 +176,32 @@ func FlattenSystemIntoUser(body []byte) []byte {
 			if leading {
 				continue // 开头的系统指令已并入第一条 user
 			}
-			// 中段消息保留在原来的位置，只把角色降为 user，避免改写前缀。
-			message := cloneMessage(msg)
-			message["role"] = "user"
-			out = append(out, message)
+			// 中段消息原位置降为 user；先包 <system-reminder>，如果下一条就是
+			// 普通 user 则合并为一条，避免产生「world state」「continue」两条 user。
+			reminder := "<system-reminder>\n" + messageText(msg["content"]) + "\n</system-reminder>"
+			if pendingReminder != "" {
+				pendingReminder += "\n"
+			}
+			pendingReminder += reminder
 			continue
 		default:
 			leading = false
+		}
+		if pendingReminder != "" {
+			if role == "user" {
+				if mergedContent, changed := prependToContent(msg["content"], pendingReminder); changed {
+					msg = cloneMessage(msg)
+					msg["content"] = mergedContent
+					pendingReminder = ""
+				} else {
+					// 承载不了就把 reminder 作为独立 user 放在当前消息之前。
+					out = append(out, map[string]any{"role": "user", "content": pendingReminder})
+					pendingReminder = ""
+				}
+			} else {
+				out = append(out, map[string]any{"role": "user", "content": pendingReminder})
+				pendingReminder = ""
+			}
 		}
 		if i == firstUser && prefix != "" {
 			mergedContent, changed := prependToContent(msg["content"], prefix)
@@ -190,6 +216,10 @@ func FlattenSystemIntoUser(body []byte) []byte {
 			}
 		}
 		out = append(out, msg)
+	}
+	if pendingReminder != "" {
+		// 中段 reminder 位于消息末尾、后面没有 user 可合并时，原位置补一条 user。
+		out = append(out, map[string]any{"role": "user", "content": pendingReminder})
 	}
 	if !attached {
 		return body

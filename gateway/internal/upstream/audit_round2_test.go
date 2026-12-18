@@ -72,7 +72,7 @@ func TestSanitizeHeaderValueDropsUnsafeBytes(t *testing.T) {
 func TestConversationHeaderRejectsInjection(t *testing.T) {
 	c := New()
 	req, _ := http.NewRequest("POST", "https://example.invalid/v2/chat/completions", strings.NewReader("{}"))
-	c.injectConversationHeaders(req, ChatMeta{ConversationID: "ok\r\nX-Injected: 1"})
+	c.injectConversationHeaders(req, ChatMeta{ConversationID: "ok\r\nX-Injected: 1"}, c.officialProfileForRealm(false), nil)
 	if v := req.Header.Get("X-Injected"); v != "" {
 		t.Fatalf("注入头被写入: %q", v)
 	}

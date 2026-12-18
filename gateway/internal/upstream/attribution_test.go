@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"workbuddy2api/internal/auth"
+	"workbuddy2api/internal/session"
 )
 
 // chatHeadersReq 构造一个 chat 请求并应用 ChatHeaders，发到测试 server，
@@ -29,7 +30,7 @@ func chatHeadersReq(t *testing.T, c *Client, a *auth.Auth, clientIP string) http
 	if err != nil {
 		t.Fatalf("new req: %v", err)
 	}
-	c.ChatHeaders(req, a, clientIP, ChatMeta{})
+	c.ChatHeaders(req, a, clientIP, officialChatMetaForTest())
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		t.Fatalf("do: %v", err)
@@ -132,22 +133,37 @@ func TestProductDefaultWorkBuddyFingerprint(t *testing.T) {
 			t.Errorf("%s = %q want %q (default fingerprint)", hdr, got, want)
 		}
 	}
-	// 2026-12-15 最新客户端源码（applyGatewayHeaders）里没有 x-stainless-* /
-	// X-Agent-Type / X-Agent-Runtime —— 多发即指纹差异，必须为空。
-	for _, hdr := range []string{
-		"x-stainless-lang", "x-stainless-runtime", "x-stainless-os", "x-stainless-arch",
-		"x-stainless-package-version", "x-stainless-retry-count", "x-stainless-runtime-version",
-		"X-Agent-Type", "X-Agent-Runtime", "X-Root-Request-ID", "baggage",
+	// 2026-12-19 官方 CLI 5.13.1/5.12.5 的模型请求带 x-stainless-*、
+	// X-Agent-Type/Runtime、X-Root-Request-ID、baggage。
+	for hdr, want := range map[string]string{
+		"x-stainless-lang":            "js",
+		"x-stainless-runtime":         "node",
+		"x-stainless-os":              "Windows",
+		"x-stainless-arch":            "x64",
+		"x-stainless-package-version": "7.39.0",
+		"x-stainless-retry-count":     "0",
+		"x-stainless-runtime-version": "v22.21.1",
+		"X-Agent-Type":                "main",
+		"X-Agent-Runtime":             "local-agent",
+		"baggage":                     "",
 	} {
-		if got := h.Get(hdr); got != "" {
-			t.Errorf("%s = %q want empty（当前客户端版本不发送该头）", hdr, got)
+		if hdr == "baggage" {
+			if got := h.Get(hdr); got == "" {
+				t.Errorf("baggage 缺失")
+			}
+			continue
+		}
+		if got := h.Get(hdr); got != want {
+			t.Errorf("%s = %q want %q", hdr, got, want)
 		}
 	}
-	// ACP/隐私声明头（applyGatewayHeaders 中 DU 表固定项）：
-	// X-Private-Data 两 realm 均为 true（5.12.5 / 5.13.1 源码同一份 DU 表）。
-	// x-codebuddy-request 恒 1；acp-connection-id 为官方 8-4-4-4-12 UUID 形态。
-	if got := h.Get("X-Private-Data"); got != "true" {
-		t.Errorf("X-Private-Data = %q want %q (当前客户端源码取值)", got, "true")
+	if got := h.Get("X-Root-Request-ID"); got == "" {
+		t.Error("X-Root-Request-ID 缺失")
+	}
+	// CN 官方抓包 X-Private-Data=false；桌面 ACP 宿主转发
+	// x-codebuddy-request / acp-connection-id / acp-session-token。
+	if got := h.Get("X-Private-Data"); got != "false" {
+		t.Errorf("X-Private-Data = %q want false (CN capture)", got)
 	}
 	if got := h.Get("x-codebuddy-request"); got != "1" {
 		t.Errorf("x-codebuddy-request = %q want %q (official channel marker)", got, "1")
@@ -238,13 +254,17 @@ func TestACPConnectionIDPassthrough(t *testing.T) {
 	}
 
 	// 32 hex 的 GatewayRequestID：渲染成同值的带横线 UUID 形态。
-	h := send(ChatMeta{GatewayRequestID: "3f2b1c4d5e6f708192a3b4c5d6e7f809"})
-	if got := h.Get("acp-connection-id"); got != "3f2b1c4d-5e6f-7081-92a3-b4c5d6e7f809" {
-		t.Errorf("acp-connection-id = %q want same value in UUID form", got)
+	conn := session.NewMessageID()
+	h := send(ChatMeta{ACPConnectionID: conn, ACPSessionToken: "fixture-acp-token"})
+	if got := h.Get("acp-connection-id"); got != uuidFormatted(conn) {
+		t.Errorf("acp-connection-id = %q want %q", got, uuidFormatted(conn))
+	}
+	if got := h.Get("acp-session-token"); got != "fixture-acp-token" {
+		t.Errorf("acp-session-token = %q want passthrough", got)
 	}
 	// X-Private-Data 与 GatewayRequestID 无关，两 realm 同为 true（当前客户端源码）。
-	if got := h.Get("X-Private-Data"); got != "true" {
-		t.Errorf("X-Private-Data = %q want true", got)
+	if got := h.Get("X-Private-Data"); got != "false" {
+		t.Errorf("X-Private-Data = %q want false (CN capture)", got)
 	}
 	// x-codebuddy-request：官方 chat 请求固定携带的通道标记。
 	if got := h.Get("x-codebuddy-request"); got != "1" {
@@ -252,20 +272,28 @@ func TestACPConnectionIDPassthrough(t *testing.T) {
 	}
 
 	// 已是带横线 UUID：原样保留（入站透传场景）。
-	h2 := send(ChatMeta{GatewayRequestID: "01a145a5-ddd6-73b8-b103-f04d4cf5730e"})
-	if got := h2.Get("acp-connection-id"); got != "01a145a5-ddd6-73b8-b103-f04d4cf5730e" {
+	hyphen := session.NewUUIDv7Hyphenated()
+	h2 := send(ChatMeta{ACPConnectionID: hyphen, ACPSessionToken: "second-token"})
+	if got := h2.Get("acp-connection-id"); got != hyphen {
 		t.Errorf("acp-connection-id = %q want passthrough of hyphenated UUID", got)
 	}
 
 	// 非常规值：净化后形态不符 → 退回新生成的 UUID，绝不发脏值/短值。
-	h3 := send(ChatMeta{GatewayRequestID: "bad\nvalue"})
+	h3 := send(ChatMeta{ACPConnectionID: "bad\nvalue"})
 	if acp := h3.Get("acp-connection-id"); !looksLikeUUID(acp) {
 		t.Errorf("acp-connection-id = %q want generated UUID form", acp)
 	}
-	// 兜底路径：GatewayRequestID 为空 → 新生成的 UUID。
+	// handler 未提供 ACP 凭据时不发这组头，不能拿 gateway request id 冒充。
 	h4 := send(ChatMeta{})
-	if acp := h4.Get("acp-connection-id"); !looksLikeUUID(acp) {
-		t.Errorf("acp-connection-id = %q want UUID form (fallback)", acp)
+	if acp := h4.Get("acp-connection-id"); acp != "" {
+		t.Errorf("acp-connection-id = %q want absent when handler has no ACP connection", acp)
+	}
+	if tok := h4.Get("acp-session-token"); tok != "" {
+		t.Errorf("acp-session-token = %q want absent when handler has no token", tok)
+	}
+	h5 := send(ChatMeta{PrivateData: true})
+	if got := h5.Get("X-Private-Data"); got != "true" {
+		t.Errorf("private-data X-Private-Data = %q want true", got)
 	}
 }
 

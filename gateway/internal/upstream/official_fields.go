@@ -31,12 +31,14 @@ package upstream
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"time"
 
 	"workbuddy2api/internal/jsonutil"
+	"workbuddy2api/internal/session"
 )
 
 // 已观察样本的取值（6/6 一致，见文件头），不代表所有模型配置或未来版本。
@@ -50,16 +52,21 @@ const (
 	officialReasoningSummary = "auto"
 )
 
-// ApplyOfficialChatFields 按已观察样本补齐调用方未提供的顶层字段。
+// ApplyOfficialChatFields 按 2026-12-19 官方 CLI 5.13.1/5.12.5 抓包补齐/清理
+// 顶层字段。它现在承担四件事：
+//  1. 去掉官方 chat 从不发送的提示缓存/会话元数据（prompt_cache_key、metadata、
+//     conversation_id/conversationId、client_metadata）；
+//  2. 补官方必发的 cache_retention、temperature，以及 reasoning 模型的
+//     verbosity/reasoning_summary（只在调用方/thinking 路径已带 reasoning_effort 时）；
+//  3. 重建完整 official extra_vars：harnessMetadata（schemaVersion/harnessVersion/
+//     stepIndex/contextWindowId/agent.depth）、桌面宿主的 growthEvent（id 用会话 ID，
+//     不是每请求随机 ID），以及仅尾部 user 请求才有的 initiator/interactionType；
+//  4. 在当前尾部 user 消息上补 agent:"cli" 与 conversationRequestId。
 //
-// 只在缺字段时补，已有值原样保留（客户端自知想要什么）。
-// body 不可解析时原样返回，与 prepareChatBody 的失败语义一致。
-//
-// modelName 用于 extra_vars.growthEvent 里的 requestModelId / requestModelName，
-// 应与出站 body 的 model 字段一致（调用方传解析后的裸模型名）。
-// inputLength 是官方 growthEvent 里的输入文本长度（UTF-16 code units）。
-// 负数表示未知；0 是已确认的空文本输入。
-func ApplyOfficialChatFields(body []byte, modelName string, inputLength int) []byte {
+// body 不可解析时原样返回。已有显式 temperature/verbosity/cache_retention 保留；
+// extra_vars 整个替换为官方形状，因为历史实现的 growthEvent/initiator 半成品
+// 本身就是本次要消除的不一致。
+func ApplyOfficialChatFields(body []byte, modelName string, inputLength int, profile officialProfile, meta ChatMeta) []byte {
 	if len(body) == 0 {
 		return body
 	}
@@ -68,32 +75,103 @@ func ApplyOfficialChatFields(body []byte, modelName string, inputLength int) []b
 		return body
 	}
 	changed := false
-
+	// 官方语义元数据只走 HTTP 头；发到 Chat 顶层会让请求同时携带两套
+	// 互不一致的会话标识。会话粘性已在 handler 解析原始 body 时完成。
+	for _, key := range []string{"prompt_cache_key", "metadata", "conversation_id", "conversationId", "client_metadata"} {
+		if _, ok := obj[key]; ok {
+			delete(obj, key)
+			changed = true
+		}
+	}
 	// temperature：所查样本为 1。只判「键不存在」，不判值——显式 0 必须保留。
 	if _, ok := obj["temperature"]; !ok {
 		obj["temperature"] = officialTemperature
 		changed = true
 	}
-	if _, ok := obj["verbosity"]; !ok {
-		obj["verbosity"] = officialVerbosity
-		changed = true
-	}
-	if _, ok := obj["reasoning_summary"]; !ok {
-		obj["reasoning_summary"] = officialReasoningSummary
-		changed = true
-	}
-	// extra_vars：所查样本均携带。形状见 buildGrowthEvent，显式值不覆盖。
-	if _, ok := obj["extra_vars"]; !ok {
-		model, _ := obj["model"].(string)
-		if model == "" {
-			model = modelName
+	// 5.12.5/5.13.1 对 supportsReasoning 的模型（本任务目标 deepseek-v4.1-flash）
+	// 才带 reasoning_effort/verbosity/reasoning_summary；非 reasoning 模型不带后两项。
+	// 官方 global 5.12.5 的 deepseek-v3-2-volc 抓包缺这四项，是模型不在 product
+	// 模型清单，而不是 global 版本不发。这里以已有 reasoning_effort 为能力信号。
+	if _, ok := obj["reasoning_effort"]; ok {
+		if _, ok := obj["verbosity"]; !ok {
+			obj["verbosity"] = officialVerbosity
+			changed = true
 		}
-		obj["extra_vars"] = map[string]any{
-			"growthEvent": buildGrowthEvent(model, inputLength),
-			"initiator":   "user",
+		if _, ok := obj["reasoning_summary"]; !ok {
+			obj["reasoning_summary"] = officialReasoningSummary
+			changed = true
 		}
+	}
+	if _, ok := obj["cache_retention"]; !ok {
+		obj["cache_retention"] = "long"
 		changed = true
 	}
+
+	// The complete official extra_vars object is rebuilt below regardless of
+	// what a previous/other client put there. compute trailing-user and step
+	// metadata from the final message list.
+	convReqID := strings.TrimSpace(meta.ConversationRequestID)
+	if !session.IsUUIDv7(convReqID) {
+		convReqID = session.NewMessageID()
+	}
+	conversationID := strings.TrimSpace(meta.ConversationID)
+	stepIndex := 0
+	trailingUser := false
+	if messages, ok := obj["messages"].([]any); ok && len(messages) > 0 {
+		stepIndex = officialStepIndex(messages)
+		if first, ok := messages[len(messages)-1].(map[string]any); ok {
+			role, _ := first["role"].(string)
+			trailingUser = role == "user"
+		}
+		// 当前 turn 的 user 消息带 agent / conversationRequestId；历史消息
+		// 保留它们原有的值（官方 resume 抓包也是旧消息保留旧 requestId）。
+		for i := len(messages) - 1; i >= 0; i-- {
+			message, ok := messages[i].(map[string]any)
+			if !ok {
+				continue
+			}
+			role, _ := message["role"].(string)
+			if role != "user" {
+				continue
+			}
+			if v, _ := message["agent"].(string); v == "" {
+				message["agent"] = "cli"
+				changed = true
+			}
+			if v, _ := message["conversationRequestId"].(string); v == "" {
+				message["conversationRequestId"] = convReqID
+				changed = true
+			}
+			break
+		}
+	} else {
+		// No messages: still emit the official extra_vars object so a malformed
+		// body is not silently made half-official.
+		changed = true
+	}
+
+	model, _ := obj["model"].(string)
+	if model == "" {
+		model = modelName
+	}
+	contextWindowID := harnessContextWindowID(conversationID, convReqID)
+	extraVars := map[string]any{
+		"harnessMetadata": buildHarnessMetadata(profile.CLIVersion, stepIndex, contextWindowID, 0),
+	}
+	if profile.GrowthEvent {
+		eventID := conversationID
+		if eventID == "" {
+			eventID = randomUUIDv4()
+		}
+		extraVars["growthEvent"] = buildGrowthEventWithID(model, inputLength, eventID)
+	}
+	if trailingUser {
+		extraVars["initiator"] = "user"
+		extraVars["interactionType"] = "prompt"
+	}
+	obj["extra_vars"] = extraVars
+	changed = true
+
 	if !changed {
 		return body
 	}
@@ -104,21 +182,71 @@ func ApplyOfficialChatFields(body []byte, modelName string, inputLength int) []b
 	return out
 }
 
-// buildGrowthEvent 构造官方 `extra_vars.growthEvent` 的内容。
-//
-// 官方原值形如（抓包 20261029-103217.049-033）：
-//
-//	[{"eventCode":"chat_request_send","id":"1a9795d6-9061-4654-8259-19b774495fef",
-//	  "extra":{"inputLength":111144,"requestModelId":"deepseek-v4.1-flash",
-//	           "requestModelName":"DeepSeek-V4.1-Flash","mode":"craft","command":""}}]
-//
-// 注意它是**字符串**而不是 JSON 数组——官方把数组序列化后当字符串塞进 growthEvent。
-// 照抄这个形态：多一层序列化，否则上游按字符串解析时拿不到内容。
-//
-// requestModelName 用「DeepSeek-V4.1-Flash」这种展示名：官方在不同版本里大小写
-// 不一致（033 是 DeepSeek-V4.1-Flash、039 是 Deepseek-V4.1-Flash），说明它只作展示，
-// 这里按 model id 推导一个可读形式即可。
-func buildGrowthEvent(model string, inputLength int) string {
+// officialStepIndex counts assistant turns after the last user message in the
+// final chat history. The official harnessMetadata resets to 0 on each new
+// user request and increments for tool-loop continuity (0,1,2,...).
+func officialStepIndex(messages []any) int {
+	step := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		message, ok := messages[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		role, _ := message["role"].(string)
+		if role == "user" {
+			break
+		}
+		if role == "assistant" {
+			step++
+		}
+	}
+	return step
+}
+
+// buildHarnessMetadata returns the JSON string official extra_vars embeds.
+func buildHarnessMetadata(harnessVersion string, stepIndex int, contextWindowID string, depth int) string {
+	payload := map[string]any{
+		"schemaVersion":   1,
+		"harnessVersion":  harnessVersion,
+		"stepIndex":       stepIndex,
+		"contextWindowId": contextWindowID,
+		"agent":           map[string]any{"depth": depth},
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+// harnessContextWindowID derives a stable UUID for one conversation's context
+// window. It is deliberately distinct from X-Conversation-ID (the official
+// capture has a separate contextWindowId) but stable across turns of the same
+// conversation.
+func harnessContextWindowID(conversationID, conversationRequestID string) string {
+	seed := strings.TrimSpace(conversationID)
+	if seed == "" {
+		seed = strings.TrimSpace(conversationRequestID)
+	}
+	if seed == "" {
+		return randomUUIDv4()
+	}
+	sum := sha256.Sum256([]byte("wb2a-harness-context:" + seed))
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[6] = (b[6] & 0x0F) | 0x40
+	b[8] = (b[8] & 0x3F) | 0x80
+	raw := hex.EncodeToString(b[:])
+	return raw[0:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]
+}
+
+// buildGrowthEventWithID is the official desktop-host growthEvent shape. The
+// event id is the session/conversation id, not a fresh per-request id (the
+// previous synthetic random id was itself a detectable inconsistency).
+func buildGrowthEventWithID(model string, inputLength int, eventID string) string {
+	if eventID == "" {
+		eventID = randomUUIDv4()
+	}
 	extra := map[string]any{
 		"requestModelId":   model,
 		"requestModelName": displayModelName(model),
@@ -130,7 +258,7 @@ func buildGrowthEvent(model string, inputLength int) string {
 	}
 	payload := []any{map[string]any{
 		"eventCode": "chat_request_send",
-		"id":        randomUUIDv4(),
+		"id":        eventID,
 		"extra":     extra,
 	}}
 	encoded, err := json.Marshal(payload)
@@ -138,6 +266,12 @@ func buildGrowthEvent(model string, inputLength int) string {
 		return ""
 	}
 	return string(encoded)
+}
+
+// buildGrowthEvent kept for existing diagnostics/tests; it creates a fresh
+// standalone UUID. The request path uses buildGrowthEventWithID(session id).
+func buildGrowthEvent(model string, inputLength int) string {
+	return buildGrowthEventWithID(model, inputLength, randomUUIDv4())
 }
 
 // officialInputLength 对齐官方 TelemetryUtils.getInputLengthFromItem 的文本长度。
