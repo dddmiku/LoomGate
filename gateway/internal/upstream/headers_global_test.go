@@ -8,10 +8,14 @@ import (
 	"workbuddy2api/internal/auth"
 )
 
-// globalUAString global realm 桌面宿主 CLI 的默认出站 UA。
-// 5.12.5 product.json 的 applicationName 是 workbuddy-ai；桌面 client-info-env
-// 把它作为平台/产品名注入 CLI，第二段因此是 workbuddy-ai（不是桌面 VLM 的 WorkBuddy）。
-const globalUAString = "WorkBuddy/" + defaultClientVersionGlobal + " workbuddy-ai/" + defaultClientVersionGlobal + " CLI/" + defaultCliVersionGlobal
+// globalUAString 非 chat 路径的桌面形态 UA（defaultWorkBuddyUAFor）；桌面主链路
+// 两域的第二段都是 WorkBuddy。chat 路径默认走独立 CLI，见 chatCLIUA 常量。
+const globalUAString = "WorkBuddy/" + defaultClientVersionGlobal + " WorkBuddy/" + defaultClientVersionGlobal + " CLI/" + defaultCliVersionGlobal
+
+const (
+	chatCNCliUA     = "CLI/" + defaultCliVersionCN + " WorkBuddy/" + defaultCliVersionCN
+	chatGlobalCliUA = "CLI/" + defaultCliVersionGlobal + " workbuddy-ai/" + defaultCliVersionGlobal
+)
 
 // TestChatHeadersGlobalRealm global 账号的 chat 请求头对齐 intl 三件套：
 //  1. UA 用官方国际版 CLI 形态 `WorkBuddy/<v> workbuddy-ai/<v> CLI/<cli>`；
@@ -26,8 +30,8 @@ func TestChatHeadersGlobalRealm(t *testing.T) {
 	c := &Client{}
 	c.ChatHeaders(req, a, "", ChatMeta{})
 
-	if got := req.Header.Get("User-Agent"); got != globalUAString {
-		t.Errorf("global UA = %q want %q", got, globalUAString)
+	if got := req.Header.Get("User-Agent"); got != chatGlobalCliUA {
+		t.Errorf("global UA = %q want %q", got, chatGlobalCliUA)
 	}
 	// 2026-10-31 按官方抓包修正：官方 global chat 不发 X-No-Enterprise-Id。
 	if got := req.Header.Get("X-No-Enterprise-Id"); got != "" {
@@ -55,10 +59,10 @@ func TestChatHeadersCNRealm(t *testing.T) {
 	c.ChatHeaders(req, a, "", ChatMeta{})
 
 	if got := req.Header.Get("User-Agent"); strings.Contains(got, "WorkBuddy AI") {
-		t.Errorf("CN UA = %q must NOT contain WorkBuddy AI (want %q)", got, defaultUAString)
+		t.Errorf("CN UA = %q must NOT contain WorkBuddy AI (want %q)", got, chatCNCliUA)
 	}
-	if got := req.Header.Get("User-Agent"); got != defaultUAString {
-		t.Errorf("CN UA = %q want %q", got, defaultUAString)
+	if got := req.Header.Get("User-Agent"); got != chatCNCliUA {
+		t.Errorf("CN UA = %q want %q", got, chatCNCliUA)
 	}
 	if got := req.Header.Get("X-Enterprise-Id"); got != "e1" {
 		t.Errorf("CN X-Enterprise-Id = %q want e1", got)
@@ -146,7 +150,7 @@ func TestDefaultWorkBuddyUAForGlobal(t *testing.T) {
 	}
 	// 显式版本覆盖两 realm 同时生效，平台段不变。
 	c2 := &Client{ClientVersion: "6.0.0", CliVersion: "9.9.9"}
-	if got := c2.defaultWorkBuddyUAFor(&auth.Auth{Domain: "www.workbuddy.ai"}); got != "WorkBuddy/6.0.0 workbuddy-ai/6.0.0 CLI/9.9.9" {
+	if got := c2.defaultWorkBuddyUAFor(&auth.Auth{Domain: "www.workbuddy.ai"}); got != "WorkBuddy/6.0.0 WorkBuddy/6.0.0 CLI/9.9.9" {
 		t.Errorf("defaultWorkBuddyUAFor(global, override) = %q", got)
 	}
 }

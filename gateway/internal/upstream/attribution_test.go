@@ -64,7 +64,7 @@ func looksLikeUUID(s string) bool {
 // TestAgentPurposeHeadersSet ClientName 配 WorkBuddy 时四头齐全跟随该值。
 func TestAgentPurposeHeadersSet(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
-	c := &Client{ClientName: "WorkBuddy"}
+	c := &Client{ClientName: "WorkBuddy", Presentation: "desktop"}
 	h := chatHeadersReq(t, c, a, "")
 	for _, tc := range []struct {
 		header string
@@ -85,7 +85,7 @@ func TestAgentPurposeHeadersSet(t *testing.T) {
 // X-IDE-* 四头齐全（Name/Type/Product 跟随 client_name，Version 跟随 client_version）。
 func TestAttributionIncludesIDEVersion(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
-	c := &Client{ClientName: "WorkBuddy", ClientVersion: "6.0.0"}
+	c := &Client{ClientName: "WorkBuddy", ClientVersion: "6.0.0", Presentation: "desktop"}
 	h := chatHeadersReq(t, c, a, "")
 	for _, tc := range []struct {
 		header string
@@ -102,7 +102,7 @@ func TestAttributionIncludesIDEVersion(t *testing.T) {
 		}
 	}
 	// X-IDE-Version 缺省（client_version 空）= 内置默认（CN 5.13.1），且四头齐全。
-	c2 := &Client{ClientName: "WorkBuddy"}
+	c2 := &Client{ClientName: "WorkBuddy", Presentation: "desktop"}
 	h2 := chatHeadersReq(t, c2, a, "")
 	if got := h2.Get("X-IDE-Version"); got != defaultClientVersionCN {
 		t.Errorf("X-IDE-Version = %q want %q (default)", got, defaultClientVersionCN)
@@ -119,7 +119,7 @@ func TestAttributionIncludesIDEVersion(t *testing.T) {
 // X-Product=SaaS（部署形态，抓包原文）且 X-IDE-* / X-Agent-Purpose 四头齐全。
 func TestProductDefaultWorkBuddyFingerprint(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
-	c := &Client{} // ClientName 空 → 默认 WorkBuddy 指纹
+	c := &Client{Presentation: "desktop"} // 桌面形态：ClientName 空 → 默认 WorkBuddy 指纹
 	h := chatHeadersReq(t, c, a, "")
 	for hdr, want := range map[string]string{
 		"X-Product":       "SaaS",
@@ -226,7 +226,7 @@ func TestProductWorkBuddy_WhenConfigured(t *testing.T) {
 // 形态要求来自官方抓包（005742_0068 / 005747_0101）：该头恒为 8-4-4-4-12。
 func TestACPConnectionIDPassthrough(t *testing.T) {
 	a := &auth.Auth{AccessToken: "at", UID: "u1"}
-	c := &Client{}
+	c := &Client{Presentation: "desktop"}
 
 	var captured http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

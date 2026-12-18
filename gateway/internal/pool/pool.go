@@ -88,6 +88,12 @@ type Pool struct {
 	// 的头几个请求拿不到偏好；而倍率是上游目录里的声明，冷启动即有。两者语义也不同
 	// （倍率=官方定价，实测=真实扣费，后者还受限免活动影响）。
 	paidModels map[string]bool
+
+	// accountFaultQuarantine 账号级 11140 熔断：同一个 realm+model 在窗口内
+	// 命中账号级封禁后，暂停该 realm+model 的选号，避免后续请求把池里其它账号
+	// 逐个送去撞同一把枪（2026-12-19 生产 28 分钟连烧 4 个账号）。
+	// key = realm + "\x00" + lowercase(model)，值 = 到期时间与原因。
+	accountFaultQuarantine map[string]accountFaultQuarantineEntry
 }
 
 // New 构建池；stateFp 非空时尝试加载旧状态，并启动后台周期性落盘 goroutine。

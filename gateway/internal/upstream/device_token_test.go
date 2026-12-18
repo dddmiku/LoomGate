@@ -38,6 +38,7 @@ func TestDeviceTokenInjected_WhenSet(t *testing.T) {
 				ChatHTTP:      srv.Client(),
 				ChatBaseCN:    srv.URL,
 				BillingBaseCN: srv.URL,
+				Presentation:  "desktop",
 			}
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+tc.wantPath, nil)
 			tc.apply(c, req)
@@ -121,6 +122,7 @@ func TestDeviceTokenFromConfigOrFile_Overrides(t *testing.T) {
 				BillingBaseCN:   srv.URL,
 				DeviceToken:     tc.cfg,
 				DeviceTokenFile: fp,
+				Presentation:    "desktop",
 			}
 			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v2/chat/completions", nil)
 			c.ChatHeaders(req, a, "", ChatMeta{})

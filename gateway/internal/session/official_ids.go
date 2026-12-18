@@ -97,12 +97,13 @@ func (c *officialIDCache) get(key string, gen func() string) string {
 	return id
 }
 
-// ConversationIDForKey returns a stable hyphenated UUIDv4 for one scoped
-// conversation key. Official CLI session ids are conventionally v4 (the
-// conversation-request id is the v7 one). Empty keys get a fresh ID because
-// there is no stable conversation to key it to.
+// ConversationIDForKey returns a stable hyphenated UUIDv7 for one scoped
+// conversation key. 2026-12-19 official-capture run output:
+// session_id=01a28a3e-c886-7c04-b42d-09cf6bd681dd (UUIDv7 with hyphens),
+// while conversation-request/message ids are the unhyphenated form. Empty
+// keys get a fresh ID because there is no stable conversation to key it to.
 func ConversationIDForKey(key string) string {
-	return conversationIDCache.get(key, NewUUIDv4Hyphenated)
+	return conversationIDCache.get(key, NewUUIDv7Hyphenated)
 }
 
 // TurnRequestIDForTurnKey returns one lowercase 32-hex UUIDv7 per user turn.

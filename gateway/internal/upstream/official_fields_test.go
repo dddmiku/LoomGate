@@ -17,7 +17,7 @@ func decodeOfficial(t *testing.T, raw []byte) map[string]any {
 }
 
 func officialTestProfile(global bool) officialProfile {
-	return New().officialProfileForRealm(global)
+	return (&Client{Presentation: "desktop"}).officialProfileForRealm(global)
 }
 
 func officialTestMeta() ChatMeta {

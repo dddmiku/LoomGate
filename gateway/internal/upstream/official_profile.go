@@ -53,10 +53,9 @@ func (p officialProfile) userAgent(a *auth.Auth) string {
 		}
 		return "CLI/" + p.CLIVersion + " " + platform + "/" + p.CLIVersion
 	}
+	// 桌面主链路（harness）两域 UA 第二段都是 WorkBuddy；global 的
+	// workbuddy-ai 第二段只出现在独立 CLI / sidecar 抓包。
 	platform := "WorkBuddy"
-	if p.Global {
-		platform = "workbuddy-ai"
-	}
 	return "WorkBuddy/" + p.AppVersion + " " + platform + "/" + p.AppVersion + " CLI/" + p.CLIVersion
 }
 
@@ -93,11 +92,13 @@ func (c *Client) officialProfileFor(a *auth.Auth) officialProfile {
 }
 
 func (c *Client) officialProfileForRealm(global bool) officialProfile {
-	// 默认对齐桌面宿主启动的官方 CLI（WorkBuddy 桌面端用户实际运行的形态）。
-	// 设备 token 由桌面宿主 RPC 注入；容器内通过 device_token/device_token_file
-	// 提供同设备生成的 token。纯 headless/独立 CLI 可显式配置 presentation=cli
-	//（无 X-Client-*、无 growthEvent、无 ACP/Turing 头）。
-	presentation := "desktop"
+	// 默认对齐独立 CLI（headless）：账号由 cmd/login 的 platform=CLI 设备授权
+	// 流程签发，官方模型请求同链路不带 X-Client-*/ACP/growthEvent/Turing token。
+	// 桌面宿主形态会携带 X-Device-Token 等宿主头，只有显式配置 presentation=desktop
+	// 且宿主提供同设备 token 时才使用；空值/未知值一律回 CLI，避免“声称桌面
+	// 客户端却缺少设备 token”这种高风险组合（2026-12-19 生产热更新后默认 desktop
+	// 导致新一波 11140）。
+	presentation := "cli"
 	if c != nil && strings.TrimSpace(c.Presentation) != "" {
 		presentation = strings.ToLower(strings.TrimSpace(c.Presentation))
 	}
@@ -109,15 +110,17 @@ func (c *Client) officialProfileForRealm(global bool) officialProfile {
 	// Features introduced with the current CLI line. 5.13.1/CLI 2.185.0 sends
 	// Agent-Core/Feature-Module/baggage; global 5.12.5/CLI 2.181.0 does not.
 	features := versionAtLeast(cli, "2.185.0")
+	// 独立 CLI 抓包：CN=false、global=true；桌面主链路（harness）两域默认 false。
 	privateData := "false"
-	if global {
+	if global && (presentation != "desktop") {
 		privateData = "true"
 	}
 	standalone := presentation == "cli"
 	featureSet := features && !global
 	featureValue := "cli_local"
 	if !standalone {
-		featureValue = ""
+		// 桌面 renderer 普通本地会话的 telemetryClientInfo.featureModule。
+		featureValue = "local-task"
 	}
 	// 2026-12-19 主机等价环境实测：两版本两形态的 X-Agent-Runtime 默认都是
 	// other；只有桌面本地 transport 在 prompt meta 里写入 local-agent 时才变。

@@ -90,7 +90,7 @@ func TestOutboundHeadersMatchOfficialBaseline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := mustRequest(t)
-			c := &Client{}
+			c := &Client{Presentation: "desktop"}
 			c.ChatHeaders(req, tc.auth, "", officialChatMetaForTest())
 
 			got := map[string]bool{}
@@ -211,7 +211,7 @@ func TestOutboundCLIAbsentHeaders(t *testing.T) {
 // TestOutboundHeaderValues 检查易被误改的官方取值。
 func TestOutboundHeaderValues(t *testing.T) {
 	cn := mustRequest(t)
-	c := &Client{}
+	c := &Client{Presentation: "desktop"}
 	c.ChatHeaders(cn, &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.codebuddy.cn"}, "", officialChatMetaForTest())
 	if got, want := cn.Header.Get("User-Agent"), "WorkBuddy/5.13.1 WorkBuddy/5.13.1 CLI/2.185.0"; got != want {
 		t.Errorf("CN UA = %q want %q", got, want)
@@ -237,7 +237,7 @@ func TestOutboundHeaderValues(t *testing.T) {
 
 	gl := mustRequest(t)
 	c.ChatHeaders(gl, &auth.Auth{UID: "u", AccessToken: "at", Domain: "www.workbuddy.ai"}, "", officialChatMetaForTest())
-	if got, want := gl.Header.Get("User-Agent"), "WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0"; got != want {
+	if got, want := gl.Header.Get("User-Agent"), "WorkBuddy/5.12.5 WorkBuddy/5.12.5 CLI/2.181.0"; got != want {
 		t.Errorf("global UA = %q want %q", got, want)
 	}
 	if got := gl.Header.Get("X-Client-Product"); got != "workbuddy-ai" {
@@ -320,13 +320,59 @@ func TestOutboundStandaloneCLIProfile(t *testing.T) {
 	}
 }
 
+// TestOutboundEmptyPresentationDefaultsToCLI 生产配置没有 presentation 字段时的
+// 默认形态必须是独立 CLI：账号由 cmd/login 的 platform=CLI 设备授权签发，且
+// 桌面宿主形态缺少 X-Device-Token 会形成高风险组合（2026-12-19 线上封号波）。
+func TestOutboundEmptyPresentationDefaultsToCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		auth *auth.Auth
+		ua   string
+	}{
+		{"cn", &auth.Auth{AccessToken: "at", UID: "u", Domain: "www.codebuddy.cn"}, chatCNCliUA},
+		{"global", &auth.Auth{AccessToken: "at", UID: "u", Domain: "www.workbuddy.ai"}, chatGlobalCliUA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := mustRequest(t)
+			c := &Client{} // Presentation 为空即生产旧 config
+			c.ChatHeaders(req, tc.auth, "", officialChatMetaForTest())
+			if got := req.Header.Get("User-Agent"); got != tc.ua {
+				t.Errorf("UA = %q want %q", got, tc.ua)
+			}
+			if got := req.Header.Get("X-Agent-Runtime"); got != "other" {
+				t.Errorf("X-Agent-Runtime = %q want other", got)
+			}
+			if got := req.Header.Get("X-Client-Product"); got != "" {
+				t.Errorf("默认 CLI 不应发送 X-Client-Product，得到 %q", got)
+			}
+			if got := req.Header.Get("X-Device-Token"); got != "" {
+				t.Errorf("默认 CLI 不应发送 X-Device-Token，得到 %q", got)
+			}
+			if tc.name == "cn" && req.Header.Get("X-Feature-Module") != "cli_local" {
+				t.Errorf("X-Feature-Module = %q want cli_local", req.Header.Get("X-Feature-Module"))
+			}
+			if tc.name == "global" {
+				if _, ok := req.Header["baggage"]; ok {
+					t.Error("5.12.5 裸 CLI 不应发送 baggage")
+				}
+			}
+		})
+	}
+	if p := (&Client{}).officialProfileForRealm(false); p.Presentation != "cli" || p.GrowthEvent {
+		t.Errorf("默认 profile = %+v want cli without growthEvent", p)
+	}
+	if p := (&Client{Presentation: "desktop"}).officialProfileForRealm(true); p.Presentation != "desktop" || p.PrivateData != "false" || p.FeatureValue != "local-task" {
+		t.Errorf("desktop profile = %+v want explicit desktop values", p)
+	}
+}
+
 // TestOutboundIDsAreOfficialShape 逐个检查 ID 头形态：
 // conversation id = dashed UUID；request/message/root = 32 hex v7；
 // trace/span 是独立的随机值；ACP connection id = dashed v7。
 func TestOutboundIDsAreOfficialShape(t *testing.T) {
 	meta := officialChatMetaForTest()
 	req := mustRequest(t)
-	c := &Client{}
+	c := &Client{Presentation: "desktop"}
 	c.ChatHeaders(req, &auth.Auth{UID: "u", AccessToken: "at"}, "", meta)
 
 	conv := req.Header.Get("X-Conversation-ID")

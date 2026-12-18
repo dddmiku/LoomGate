@@ -21,7 +21,7 @@ import (
 
 func TestOfficialInputLengthBeforeSystemFlatten(t *testing.T) {
 	body := []byte(`{"model":"deepseek-v4.1-flash","messages":[{"role":"system","content":"system instructions"},{"role":"user","content":"中😀"},{"role":"assistant","content":"ok"},{"role":"user","content":"é"},{"role":"user","content":[{"type":"text","text":"x😀"},{"type":"image_url","image_url":{"url":"https://example.invalid/image.png"}}]}]}`)
-	out := (&Client{}).prepareBody(body, "cn", "test-account", "test-conversation")
+	out := (&Client{Presentation: "desktop"}).prepareBody(body, "cn", "test-account", "test-conversation")
 	obj := decodeOfficial(t, out)
 	var events []struct {
 		Extra map[string]any `json:"extra"`

@@ -116,11 +116,7 @@ func (c *Client) cliVersionForRealm(global bool) string {
 // global 发 `workbuddy-ai`（来自 5.8.x 抓包），在当前版本上是官方不会产生的形态。
 func (c *Client) defaultWorkBuddyUAFor(a *auth.Auth) string {
 	version := c.clientVersion(a)
-	platform := "WorkBuddy"
-	if a != nil && a.IsGlobal() {
-		platform = "workbuddy-ai"
-	}
-	return "WorkBuddy/" + version + " " + platform + "/" + version +
+	return "WorkBuddy/" + version + " WorkBuddy/" + version +
 		" CLI/" + c.cliVersion(a)
 }
 

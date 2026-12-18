@@ -1,3 +1,15 @@
+## v1.1.26
+
+- 修复 v1.1.23 把 `X-Conversation-ID` 生成成 UUIDv4 的回归：官方 CLI 会话 ID 是
+  带横线的 UUIDv7（`01a28a3e-c886-7c04-…`）。新会话 ID 改回 UUIDv7 并保持会话内稳定。
+- 出站剖面默认固定为独立 CLI：即使 `Client` 未经 `config.Load()` 构造、`presentation`
+  为空也走 CLI；桌面形态仅显式开启。并修正桌面形态的 global UA（第二段 WorkBuddy）、
+  `X-Feature-Module=local-task` 与 global `X-Private-Data=false`。
+- 账号级 11140 熔断：`freeze_on_account_fault` 开启时，一旦某 realm+model 命中
+  11140，立即暂停该 realm+model 的选号 30 分钟；后续请求直接返回 503，不再把池里
+  其它账号逐个送去撞 11140。人工可用 `ClearRealmModelQuarantine` 解除。
+- 包含 v1.1.25 的登录弹窗关闭取消流程、积分强制刷新修复。
+
 ## v1.1.25
 
 - 修复账号页与积分页的「刷新积分」按钮点击后没有变化的问题：此前只是重新读取

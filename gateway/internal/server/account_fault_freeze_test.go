@@ -117,6 +117,42 @@ func TestFreezeDisabledStillRotates(t *testing.T) {
 	}
 }
 
+// 11140 之后同一 realm+model 必须熔断：后续请求在选号前就被拦住，不能把
+// 池里其它账号逐个送去撞 11140（2026-12-19 生产 28 分钟连烧 4 个账号）。
+func TestAccountFault11140QuarantinesRealmModel(t *testing.T) {
+	p := testPoolWith(
+		&auth.Auth{UID: "u1", AccessToken: "at1", ExpiresAt: 9999999999},
+		&auth.Auth{UID: "u2", AccessToken: "at2", ExpiresAt: 9999999999},
+	)
+	attempts := 0
+	up := newFakeUpstream(t, func(string) (int, string, bool) {
+		attempts++
+		return http.StatusForbidden, accountFaultBody, false
+	})
+	h := NewHandler(Config{Pool: p, Upstream: up, MaxRotate: 3, FreezeOnAccountFault: true})
+	body := `{"model":"cn:deepseek-v4.1-flash","stream":true,"messages":[{"role":"system","content":"hi"},{"role":"user","content":"hi"}]}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
+	if attempts != 1 {
+		t.Fatalf("first request attempts=%d want 1", attempts)
+	}
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
+	if attempts != 1 {
+		t.Fatalf("quarantined second request must not call upstream, attempts=%d", attempts)
+	}
+	if rec2.Code != http.StatusServiceUnavailable || !strings.Contains(rec2.Body.String(), "quarantined") {
+		t.Fatalf("second response code=%d body=%s want 503 quarantined", rec2.Code, rec2.Body.String())
+	}
+	// 人工/到期解除后恢复探测。
+	p.ClearRealmModelQuarantine("cn", "deepseek-v4.1-flash")
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
+	if attempts != 2 {
+		t.Fatalf("after clearing quarantine attempts=%d want 2", attempts)
+	}
+}
+
 // 14017 不受冻结档影响：它是配置缺失、补完 register 可自愈，继续轮转。
 func TestFreezeDoesNotBlock14017(t *testing.T) {
 	p := testPoolWith(
@@ -173,6 +209,8 @@ func TestFreezeOnAccountFaultEventuallyDisablesAndRotatesAway(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
 			strings.NewReader(`{"model":"cn:deepseek-v4.1-flash","stream":true,`+
 				`"messages":[{"role":"system","content":"hi"},{"role":"user","content":"hi"}]}`)))
+		// 模拟 30 分钟熔断到期，让下一次探测能继续打到同一账号并累计阈值。
+		p.ClearRealmModelQuarantine("cn", "deepseek-v4.1-flash")
 	}
 	if attempts != threshold {
 		t.Fatalf("冻结档每次只应打一次上游，实际 %d 次（阈值 %d）", attempts, threshold)

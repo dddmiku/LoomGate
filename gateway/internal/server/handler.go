@@ -1986,6 +1986,15 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			st.status = 499
 			return
 		}
+		// 账号级 11140 熔断：同一 realm+model 已确认有账号被上游封禁时，后续
+		// 请求在选号前就被拦住，避免把其它账号逐个送去撞同一把枪。
+		if remaining, _, blocked := h.cfg.Pool.RealmModelQuarantined(realm, bareModel); blocked {
+			st.status = http.StatusServiceUnavailable
+			writeOpenAIError(w, http.StatusServiceUnavailable, "upstream_account_fault",
+				fmt.Sprintf("upstream account pool is quarantined for %s after an account-level 11140; retry in about %ds",
+					bareModel, int(remaining.Seconds())+1))
+			return
+		}
 		// 来源级限流闸门（见 pool/sourcerate.go）：本轮已经确认上游在按来源限流时，
 		// 继续换号只是把更多账号送去撞墙（实测一次客户端请求烧掉 3 个号，最后以
 		// `exceeded retry limit, last status: 429` 收场）。这里提前收手并如实回 429。
@@ -2335,6 +2344,9 @@ func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 			// 自愈，继续轮转更有价值。也不碰 11128——那是渠道校验，换号本来就是正解。
 			if h.cfg.FreezeOnAccountFault && upstream.IsAccountFaultCode(string(respBody)) {
 				uidLog := logfmt.UID8(acct.UID)
+				until := h.cfg.Pool.QuarantineRealmModel(realm, bareModel, "upstream 11140 account fault", pool.DefaultAccountFaultQuarantine)
+				log.Printf("WARN: [服务] 账号级 11140 — 熔断 realm=%s 模型=%s 至 %s，后续请求将不再选号",
+					realm, bareModel, until.Format(time.RFC3339))
 				log.Printf("WARN: [服务] 上游 11140 账号级封禁 — 已按配置冻结换号 uid=%s 模型=%s status=%d；上游原文透传给调用方",
 					uidLog, bareModel, status)
 				// 连续计数必须真的累加：达到 NoteAccountFault 阈值才把这个号硬禁用。

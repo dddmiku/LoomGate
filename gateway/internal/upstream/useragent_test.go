@@ -40,7 +40,7 @@ func TestUserAgentDefaultEmptyKeepsClientUA(t *testing.T) {
 				}
 				return err
 			},
-			wantUA: defaultUAString,
+			wantUA: chatCNCliUA,
 		},
 		{
 			name: "billing_report",
@@ -176,8 +176,8 @@ func TestUserAgentDefaultWorkBuddyShape(t *testing.T) {
 	if status != 200 || err != nil {
 		t.Fatalf("chat: status=%d err=%v", status, err)
 	}
-	if ua := c.chatLastUA(); ua != defaultUAString {
-		t.Errorf("chat UA = %q want %q", ua, defaultUAString)
+	if ua := c.chatLastUA(); ua != chatCNCliUA {
+		t.Errorf("chat UA = %q want %q", ua, chatCNCliUA)
 	}
 	if rc != nil {
 		rc.Close()
@@ -230,6 +230,7 @@ func TestUserAgentClientVersionOverride(t *testing.T) {
 		ChatBaseCN:    "https://chat.example",
 		BillingBaseCN: "https://billing.example",
 		ClientVersion: "6.0.0",
+		Presentation:  "desktop",
 	}
 	rc, status, _, err := c.ChatStream(a, []byte(`{"model":"deepseek-v4-flash","messages":[]}`), "", ChatMeta{})
 	if status != 200 || err != nil {
