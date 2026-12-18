@@ -1683,6 +1683,9 @@
       ['none','7','30','90','365','custom'].map(value=>`<option value="${value}"${value===mode?' selected':''}>${value==='none'?'无限制':value==='custom'?'自定义时间…':value==='365'?'1 年后到期':value+' 天后到期'}</option>`).join('')+
       `</select></label><label data-expiry-custom${preset?'':' hidden'}>到期时间<input name="expiry_custom" type="datetime-local" value="${esc(preset)}"></label>`;
   }
+  function keyFallbackField(checked){
+    return `<fieldset><legend>global 回落 CN</legend><label><input type="checkbox" name="global_fallback_to_cn" id="keyGlobalFallback"${checked?' checked':''}> global 全部限流时回落同名 CN 模型</label><p class="small muted">仅当此密钥的 global: 请求在对应模型上、所有 global 号都被限流时，改用同名 CN 模型继续；存在其他不可用原因（熔断、在途占满）时不回落。</p></fieldset>`;
+  }
   // keyExpiryFromForm 把表单读成 expires_at 值。
   // keep 存在且用户没动过自定义时间时返回 unchanged——编辑请求就不带这个字段，
   // 服务端保持原值。否则「改个备注」也会把已过期的密钥判成非法有效期，
@@ -1716,10 +1719,12 @@
     // 服务端保持原值，这时拿「未提交」去比必然不相等，会把正常保存误报成不一致。
     const expiryMatches=!Object.prototype.hasOwnProperty.call(want,'expires_at')||
       keyExpiryValue(saved?.expires_at)===keyExpiryValue(want.expires_at);
+    const fallbackMatches=!Object.prototype.hasOwnProperty.call(want,'global_fallback_to_cn')||
+      Boolean(saved?.global_fallback_to_cn)===Boolean(want.global_fallback_to_cn);
     return Boolean(saved&&saved.id===want.id&&saved.name===want.name&&(saved.note||'')===want.note&&Array.isArray(models)&&
       JSON.stringify([...models].sort())===JSON.stringify([...want.models].sort())&&
       JSON.stringify(keyLimitsValue(saved.limits))===JSON.stringify(keyLimitsValue(want.limits))&&
-      expiryMatches);
+      expiryMatches&&fallbackMatches);
   }
   async function mutateKey(id,path,body,after,control){
     const key='key-write:'+id;
@@ -1737,6 +1742,12 @@
     text(row.cells[1]?.querySelector('p'),keyModelsText(saved.models));
     text(row.querySelector('[data-key-limits]'),limitSummary(saved.limits));
     text(row.querySelector('[data-key-expiry]'),keyExpiryText(saved));
+    const fallback=row.querySelector('[data-key-fallback]');
+    if(fallback){
+      const on=saved.global_fallback_to_cn===true;
+      fallback.textContent=on?'CN 回落：开':'CN 回落：关';
+      if(fallback.dataset.action==='key-fallback')fallback.dataset.fallback=on?'1':'0';
+    }
     const status=row.querySelector('[data-key-enabled]'),toggle=row.querySelector('[data-action=key-toggle]');
     if(toggle?.dataset.enabled!==(saved.enabled?'1':'0')){
       if(status)status.innerHTML=badge(saved.enabled?'ready':'disabled',saved.enabled?'启用':'停用');
@@ -1748,7 +1759,7 @@
   function keyCells(k,live=null){
     const liveText=live?`${number(live.requests)} 次/分窗口 · 进行 ${number(live.active)} · 排队 ${number(live.queued)}`:'实时快照未读取';
     const tokens=k.total_tokens===undefined?'—':token(k.total_tokens);
-    return [`<span data-key-row="${esc(k.id)}"><strong>${esc(k.name||'未命名')}</strong><p class="small muted">${esc(k.note||'')}</p></span>`,`<code>${esc(k.masked_key||'')}</code><p class="small muted">${esc(keyModelsText(k.models))}</p>`, `<span data-key-enabled>${badge(k.enabled?'ready':'disabled',k.enabled?'启用':'停用')}</span>`,`<span data-key-expiry>${esc(keyExpiryText(k))}</span>`,`<span data-key-limits>${esc(limitSummary(k.limits))}</span><p class="small muted">${esc(liveText)}</p>`,tokens,button('key-edit','编辑',`data-id="${esc(k.id)}"`,'quiet')+button('key-toggle',k.enabled?'停用':'启用',`data-id="${esc(k.id)}" data-enabled="${k.enabled?'1':'0'}"`,'quiet')+button('key-copy','显示密钥',`data-id="${esc(k.id)}"`,'quiet')+button('key-delete','删除',`data-id="${esc(k.id)}"`,'quiet danger')];
+    return [`<span data-key-row="${esc(k.id)}"><strong>${esc(k.name||'未命名')}</strong><p class="small muted">${esc(k.note||'')}</p></span>`,`<code>${esc(k.masked_key||'')}</code><p class="small muted">${esc(keyModelsText(k.models))}</p>`, `<span data-key-enabled>${badge(k.enabled?'ready':'disabled',k.enabled?'启用':'停用')}</span><p class="small muted"><button type="button" class="quiet compact" data-action="key-fallback" data-key-fallback data-id="${esc(k.id)}" data-fallback="${k.global_fallback_to_cn===true?'1':'0'}">${k.global_fallback_to_cn===true?'CN 回落：开':'CN 回落：关'}</button></p>`,`<span data-key-expiry>${esc(keyExpiryText(k))}</span>`,`<span data-key-limits>${esc(limitSummary(k.limits))}</span><p class="small muted">${esc(liveText)}</p>`,tokens,button('key-edit','编辑',`data-id="${esc(k.id)}"`,'quiet')+button('key-toggle',k.enabled?'停用':'启用',`data-id="${esc(k.id)}" data-enabled="${k.enabled?'1':'0'}"`,'quiet')+button('key-copy','显示密钥',`data-id="${esc(k.id)}"`,'quiet')+button('key-delete','删除',`data-id="${esc(k.id)}"`,'quiet danger')];
   }
   function insertKeyRow(saved){
     const list=$('#key-list');if(!list)return;
@@ -1792,12 +1803,12 @@
     const key=keyList(data).find(k=>k.id===id);
     if(!key)throw new APIError('request_failed',404,'密钥已不存在，请刷新列表。');
     const limits=key.limits||{};
-    openDialog('编辑密钥',`<form id="key-form" class="form"><p class="muted">密钥 <code>${esc(key.masked_key||'')}</code> 的明文不会再显示。留空模型表示不限；模型目录和倍率按服务端当前可见目录读取。</p><label>名称<input name="name" value="${esc(key.name||'')}" required maxlength="80"></label><label>备注<input name="note" value="${esc(key.note||'')}" maxlength="200"></label><input type="hidden" name="models"><section class="key-model-picker-section"><h3>绑定模型</h3><div data-model-picker></div></section><fieldset><legend>有效期</legend>${keyExpiryFields(key)}</fieldset><fieldset><legend>限流</legend><label>每分钟请求数（0 不限）<input name="requests_per_minute" type="number" min="0" max="60000" value="${esc(limits.requests_per_minute??0)}"></label><label>并发上限（0 不限）<input name="max_concurrent" type="number" min="0" max="256" value="${esc(limits.max_concurrent??0)}"></label><label>排队秒数（0 不排队）<input name="queue_timeout_seconds" type="number" min="0" max="30" value="${esc(limits.queue_timeout_seconds??0)}"></label></fieldset><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','取消')}<button type="submit" class="primary">保存并核对</button></div></form>`);
+    openDialog('编辑密钥',`<form id="key-form" class="form"><p class="muted">密钥 <code>${esc(key.masked_key||'')}</code> 的明文不会再显示。留空模型表示不限；模型目录和倍率按服务端当前可见目录读取。</p><label>名称<input name="name" value="${esc(key.name||'')}" required maxlength="80"></label><label>备注<input name="note" value="${esc(key.note||'')}" maxlength="200"></label><input type="hidden" name="models"><section class="key-model-picker-section"><h3>绑定模型</h3><div data-model-picker></div></section><fieldset><legend>有效期</legend>${keyExpiryFields(key)}</fieldset><fieldset><legend>限流</legend><label>每分钟请求数（0 不限）<input name="requests_per_minute" type="number" min="0" max="60000" value="${esc(limits.requests_per_minute??0)}"></label><label>并发上限（0 不限）<input name="max_concurrent" type="number" min="0" max="256" value="${esc(limits.max_concurrent??0)}"></label><label>排队秒数（0 不排队）<input name="queue_timeout_seconds" type="number" min="0" max="30" value="${esc(limits.queue_timeout_seconds??0)}"></label></fieldset>${keyFallbackField(key.global_fallback_to_cn===true)}<p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','取消')}<button type="submit" class="primary">保存并核对</button></div></form>`);
     const form=$('#key-form'),picker=LoomModelPicker.mount(form,{api,esc,selected:key.models||[],providers:state.providers||[]});
     wireKeyExpiry(form);
     form.onsubmit=e=>{
       e.preventDefault();
-      const fields=new FormData(form),body={id:key.id,name:String(fields.get('name')||'').trim(),note:String(fields.get('note')||'').trim(),models:picker.values()};
+      const fields=new FormData(form),body={id:key.id,name:String(fields.get('name')||'').trim(),note:String(fields.get('note')||'').trim(),models:picker.values(),global_fallback_to_cn:fields.get('global_fallback_to_cn')==='on'};
       const rpm=Number(fields.get('requests_per_minute')||0),conc=Number(fields.get('max_concurrent')||0),queue=Number(fields.get('queue_timeout_seconds')||0);
       body.limits=(rpm||conc||queue)?{requests_per_minute:rpm,max_concurrent:conc,queue_timeout_seconds:queue}:null;
       // 只把「用户真的改了」的有效期发出去：没动就不带字段，服务端保持原值。
@@ -1816,10 +1827,10 @@
     });
   }
   async function keyNewDialog() {
-    openDialog('创建 API 密钥',`<form id="key-form" class="form"><p class="muted">模型绑定使用服务端当前客户端目录及其真实倍率。留空表示不限模型。</p><label>名称<input name="name" required maxlength="80" autofocus></label><label>备注<input name="note" maxlength="200"></label><input type="hidden" name="models"><section class="key-model-picker-section"><h3>绑定模型</h3><div data-model-picker></div></section><fieldset><legend>有效期</legend>${keyExpiryFields(null)}</fieldset><fieldset><legend>限流</legend><label>每分钟请求数（0 不限）<input name="requests_per_minute" type="number" min="0" max="60000" value="0"></label><label>并发上限（0 不限）<input name="max_concurrent" type="number" min="0" max="256" value="0"></label><label>排队秒数（0 不排队）<input name="queue_timeout_seconds" type="number" min="0" max="30" value="0"></label></fieldset><p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','取消')}<button type="submit" class="primary">创建</button></div></form>`);
+    openDialog('创建 API 密钥',`<form id="key-form" class="form"><p class="muted">模型绑定使用服务端当前客户端目录及其真实倍率。留空表示不限模型。</p><label>名称<input name="name" required maxlength="80" autofocus></label><label>备注<input name="note" maxlength="200"></label><input type="hidden" name="models"><section class="key-model-picker-section"><h3>绑定模型</h3><div data-model-picker></div></section><fieldset><legend>有效期</legend>${keyExpiryFields(null)}</fieldset><fieldset><legend>限流</legend><label>每分钟请求数（0 不限）<input name="requests_per_minute" type="number" min="0" max="60000" value="0"></label><label>并发上限（0 不限）<input name="max_concurrent" type="number" min="0" max="256" value="0"></label><label>排队秒数（0 不排队）<input name="queue_timeout_seconds" type="number" min="0" max="30" value="0"></label></fieldset>${keyFallbackField(false)}<p id="form-message" class="notice error" hidden></p><div class="actions">${button('close','取消')}<button type="submit" class="primary">创建</button></div></form>`);
     const form=$('#key-form'),picker=LoomModelPicker.mount(form,{api,esc,selected:[],providers:state.providers||[]}),generation=state.version;
     wireKeyExpiry(form);
-    form.onsubmit=e=>{e.preventDefault();const f=new FormData(form);const body={name:String(f.get('name')||'').trim(),note:String(f.get('note')||'').trim(),models:picker.values()};const rpm=Number(f.get('requests_per_minute')||0),conc=Number(f.get('max_concurrent')||0),queue=Number(f.get('queue_timeout_seconds')||0);if(rpm||conc||queue)body.limits={requests_per_minute:rpm,max_concurrent:conc,queue_timeout_seconds:queue};
+    form.onsubmit=e=>{e.preventDefault();const f=new FormData(form);const body={name:String(f.get('name')||'').trim(),note:String(f.get('note')||'').trim(),models:picker.values(),global_fallback_to_cn:f.get('global_fallback_to_cn')==='on'};const rpm=Number(f.get('requests_per_minute')||0),conc=Number(f.get('max_concurrent')||0),queue=Number(f.get('queue_timeout_seconds')||0);if(rpm||conc||queue)body.limits={requests_per_minute:rpm,max_concurrent:conc,queue_timeout_seconds:queue};
       const expiry=keyExpiryFromForm(f,null);
       if(expiry.error){const message=$('#form-message',form);message.textContent=expiry.error;message.hidden=false;return;}
       // 创建时始终显式带上 expires_at（null = 无限制），让服务端语义明确。
@@ -2340,6 +2351,21 @@ python -I -X utf8 tools/migration/migrate.py rollback --destination &lt;新工�
         if(focused&&element.isConnected)element.focus({preventScroll:true});
         toast(want?'密钥已启用。':'密钥已停用。');
       });return;
+    }
+    if(name==='key-fallback'){
+      const id=element.dataset.id,want=element.dataset.fallback!=='1';
+      const row=element.closest('tr'),focused=document.activeElement===element;
+      await mutateKey(id,'keys/update',{id,global_fallback_to_cn:want},async()=>{
+        const saved=keyList(await api('keys',{signal:null})).find(key=>key.id===id);
+        if(!saved||(saved.global_fallback_to_cn===true)!==want)throw new APIError('request_failed',502);
+        state.keys=state.keys.map(key=>key.id===id?saved:key);
+        if(row?.isConnected){
+          const toggle=row.querySelector('[data-action="key-fallback"]');
+          if(toggle){toggle.dataset.fallback=saved.global_fallback_to_cn===true?'1':'0';toggle.textContent=saved.global_fallback_to_cn===true?'CN 回落：开':'CN 回落：关';}
+        }
+        if(focused&&element.isConnected)element.focus({preventScroll:true});
+        toast(want?'已开启 global 回落 CN。':'已关闭 global 回落 CN。');
+      },element);return;
     }
     if(name==='key-delete'){
       const id=element.dataset.id,row=keyRow(id),generation=state.version;

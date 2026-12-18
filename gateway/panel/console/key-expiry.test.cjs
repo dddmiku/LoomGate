@@ -83,3 +83,11 @@ test('请求没带 expires_at 时不做有效期核对', () => {
   const base = {id: 'key_1', name: 'n', note: '', models: [], limits: null};
   assert.equal(matches({...base, expires_at: '2027-03-04T05:06:07Z'}, base), true);
 });
+
+test('global 回落 CN 开关参与保存后的读回核对', () => {
+  const {matches} = seam();
+  const base = {id: 'key_1', name: 'n', note: '', models: [], limits: null};
+  assert.equal(matches({...base, global_fallback_to_cn: true}, {...base, global_fallback_to_cn: true}), true);
+  assert.equal(matches({...base, global_fallback_to_cn: false}, {...base, global_fallback_to_cn: true}), false);
+  assert.equal(matches(base, base), true);
+});

@@ -661,6 +661,36 @@ def late_key_edit_save(browser, base):
         f.close()
 
 
+def key_fallback_toggle(browser, base):
+    f = Fixture(browser, base)
+    try:
+        f.key['global_fallback_to_cn'] = True
+        open_key_page(f)
+        assert 'CN 回落：开' in f.page.locator('[data-key-row]').locator('xpath=ancestor::tr').inner_text()
+        f.page.locator('[data-action=key-edit]').click()
+        checkbox = f.page.locator('#key-form [name=global_fallback_to_cn]')
+        checkbox.wait_for()
+        assert checkbox.is_checked(), 'existing fallback setting was not loaded into the edit form'
+        checkbox.uncheck()
+        f.hold('/api/keys/update', 'POST')
+        f.page.locator('#key-form button[type=submit]').click()
+        body = f.wait_held('/api/keys/update', 'POST').request.post_data_json
+        assert body.get('global_fallback_to_cn') is False, 'edit did not submit the fallback switch'
+        f.key.update(body)
+        f.release('/api/keys/update', {'ok': True}, 'POST')
+        f.page.wait_for_function("document.querySelector('[data-key-fallback]')?.textContent.includes('CN 回落：关')")
+        # 列表里的按钮也可以直接切换，不必打开编辑弹窗。
+        f.hold('/api/keys/update', 'POST')
+        f.page.locator('[data-action=key-fallback]').click()
+        body = f.wait_held('/api/keys/update', 'POST').request.post_data_json
+        assert body.get('global_fallback_to_cn') is True, 'row toggle did not submit the fallback switch'
+        f.key.update(body)
+        f.release('/api/keys/update', {'ok': True}, 'POST')
+        f.page.wait_for_function("document.querySelector('[data-key-fallback]')?.textContent.includes('CN 回落：开')")
+    finally:
+        f.close()
+
+
 def mismatched_key_edit(browser, base, field):
     f = Fixture(browser, base)
     try:
@@ -1677,6 +1707,7 @@ def main():
                 ('late_key_edit_read_preserves_new_draft', lambda: late_key_edit_read(browser, base)),
                 ('late_key_edit_read_failure_is_obsolete', lambda: late_key_edit_read(browser, base, True)),
                 ('late_key_edit_save_preserves_new_draft_and_row', lambda: late_key_edit_save(browser, base)),
+                ('key_fallback_toggle', lambda: key_fallback_toggle(browser, base)),
                 ('key_edit_verifies_note_readback', lambda: mismatched_key_edit(browser, base, 'note')),
                 ('key_edit_verifies_limits_readback', lambda: mismatched_key_edit(browser, base, 'limits')),
                 ('late_key_delete_preserves_draft_and_endpoint', lambda: late_key_delete(browser, base)),
